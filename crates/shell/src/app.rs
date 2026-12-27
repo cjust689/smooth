@@ -69,6 +69,7 @@ pub enum Tick {
     Weather,
     Calendars,
     Github,
+    Steam,
     Limits,
     Agents,
     /// Is there a new version?
@@ -171,6 +172,14 @@ pub struct App {
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
+    /// Last modification stamps of Steam's local config files.
+    steam_at: Option<Vec<(u64, std::time::SystemTime)>>,
+    /// When the Steam Web API was last queried.
+    steam_api_at: Option<Instant>,
+    /// Saved Steam Friends & Chat window placement while snapped into compact sidecar mode.
+    steam_saved: Option<(isize, wins::SavedWin)>,
+    /// Auto-snap a newly launched Steam Friends window on this monitor if requested.
+    steam_snap_pending: Option<(isize, Instant)>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Where it is, on which input window.
@@ -292,6 +301,10 @@ impl App {
             walls: HashMap::new(),
             used_up: HashMap::new(),
             agents_at: None,
+            steam_at: None,
+            steam_api_at: None,
+            steam_saved: None,
+            steam_snap_pending: None,
             hover: None,
             pointer: None,
             last: (0, 0),
@@ -351,7 +364,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Steam, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -671,6 +684,26 @@ impl App {
                     jobs::github(&self.link, &self.st.cfg.feeds.github);
                     self.after(Tick::Github, 60 * 60_000);
                 }
+            }
+            Tick::Steam if self.st.cfg.reads_steam() => {
+                let open = self.panel() == Some(&What::Widget(Island::Steam));
+                let stamp = os::steam::stamp();
+                let local_changed = stamp != self.steam_at || !self.st.steam.installed;
+                let has_key = !self.st.cfg.steam.api_key.trim().is_empty();
+                let api_interval = if open { 45 } else { 120 };
+                let api_due = has_key && self.steam_api_at.is_none_or(|t| t.elapsed().as_secs() >= api_interval);
+                if local_changed || api_due {
+                    self.steam_at = stamp;
+                    if api_due {
+                        self.steam_api_at = Some(Instant::now());
+                    }
+                    jobs::steam(&self.link, self.st.cfg.steam.api_key.clone(), api_due);
+                }
+                self.after(Tick::Steam, if open || has_key { 30_000 } else { 60_000 });
+            }
+            Tick::Steam => {
+                self.steam_at = None;
+                self.steam_api_at = None;
             }
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
@@ -1111,6 +1144,12 @@ impl App {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
             }
+            Msg::Steam(now) => {
+                if now != st.steam {
+                    st.steam = now;
+                    self.dirty |= topic::STEAM;
+                }
+            }
             Msg::Limits(accounts, found) => {
                 if st.found.codex_since != found.codex_since {
                     // A new account's lower usage is not a reset of the previous plan.
@@ -1441,6 +1480,23 @@ impl App {
                 self.pass_to(h);
             }
         }
+        if let Some((h, _)) = self.steam_saved {
+            if !wins::exists(h) {
+                self.steam_saved = None;
+                if self.st.steam_mini {
+                    self.st.steam_mini = false;
+                    self.dirty |= topic::STEAM;
+                }
+            }
+        }
+        if let Some((monitor, until)) = self.steam_snap_pending {
+            if Instant::now() > until {
+                self.steam_snap_pending = None;
+            } else if let Some(h) = self.steam_chat_window() {
+                self.steam_snap_pending = None;
+                self.snap_steam_window(h, monitor);
+            }
+        }
     }
 
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
@@ -1726,6 +1782,11 @@ impl App {
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Steam) => {
+                self.st.drafts.insert(Field::SteamFilter, TextBox::default());
+                self.steam_at = None;
+                self.after(Tick::Steam, 0);
+            }
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -2170,6 +2231,14 @@ impl App {
             self.st.github.clear();
             self.later(Tick::Github, 0);
         }
+        if was.steam.api_key != now.steam.api_key || was.reads_steam() != now.reads_steam() {
+            self.steam_at = None;
+            self.steam_api_at = None;
+            self.later(Tick::Steam, 0);
+        }
+        if was.steam.pinned_chats != now.steam.pinned_chats {
+            self.dirty |= topic::STEAM;
+        }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
             self.windows();
         }
@@ -2215,6 +2284,11 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        if let Some((h, saved)) = self.steam_saved.take() {
+            if wins::exists(h) {
+                wins::restore_win(h, &saved);
+            }
+        }
         self.screen_time();
         self.save();
         audio::stop_listening();
@@ -2234,6 +2308,63 @@ impl App {
     /// Whose keyboard it was before a panel took it, or 0.
     pub fn before(&self) -> isize {
         self.before
+    }
+    /// Locate an open Steam Friends & Chat window, if one is running.
+    pub fn steam_chat_window(&self) -> Option<isize> {
+        os::steam::chat_window(&self.st.wins, &self.st.steam.friends)
+    }
+    /// Refresh Steam local state and optional API presence immediately.
+    pub fn refresh_steam_now(&mut self) {
+        self.steam_at = None;
+        self.steam_api_at = None;
+        self.later(Tick::Steam, 0);
+    }
+    /// Focus the Steam Friends & Chat window if open, otherwise launch it via `steam://open/friends`.
+    pub fn open_steam_friends(&mut self, at: crate::acts::At) {
+        if let Some(h) = self.steam_chat_window() {
+            self.close(false);
+            wins::activate(h);
+        } else {
+            self.act(Act::Url(smooth_core::steam::friends_uri().into()), at);
+        }
+    }
+    fn snap_steam_window(&mut self, h: isize, monitor: isize) {
+        let Some(saved) = wins::placement(h) else { return };
+        let screen = self.screen(monitor).or_else(|| self.screens.first());
+        let Some(s) = screen else { return };
+        let w = 420.0f32.min(s.ctx.w * 0.42).max(340.0);
+        let max_h = (s.ctx.h - crate::layout::STRIP - 28.0).max(360.0);
+        let h_ui = 660.0f32.min(max_h);
+        let x_ui = (s.ctx.w - w - 14.0).max(14.0);
+        let y_ui = match self.st.cfg.bar.edge {
+            Edge::Bottom => (s.ctx.h - crate::layout::STRIP - 12.0 - h_ui).max(14.0),
+            Edge::Top => crate::layout::STRIP + 12.0,
+        };
+        let target = rect(s.m.x as f32 + x_ui * s.scale, s.m.y as f32 + y_ui * s.scale, w * s.scale, h_ui * s.scale);
+        self.close(false);
+        if wins::snap_mini(h, target, true) {
+            self.steam_saved = Some((h, saved));
+            self.st.steam_mini = true;
+            self.dirty |= topic::STEAM;
+        }
+    }
+    /// Snap Steam Friends & Chat into a compact always-on-top sidecar window, or restore it.
+    pub fn toggle_mini_steam(&mut self, monitor: isize) {
+        if let Some((h, saved)) = self.steam_saved.take() {
+            if wins::exists(h) {
+                wins::restore_win(h, &saved);
+            }
+            self.steam_snap_pending = None;
+            self.st.steam_mini = false;
+            self.dirty |= topic::STEAM;
+            return;
+        }
+        if let Some(h) = self.steam_chat_window() {
+            self.snap_steam_window(h, monitor);
+        } else {
+            self.steam_snap_pending = Some((monitor, Instant::now() + Duration::from_secs(6)));
+            self.act(Act::Url(smooth_core::steam::friends_uri().into()), crate::acts::At { monitor, slot: Slot::Pop, from: rect(0.0, 0.0, 0.0, 0.0), x: 0.0, y: 0.0 });
+        }
     }
 }
 

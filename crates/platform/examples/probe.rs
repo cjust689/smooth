@@ -138,6 +138,15 @@ fn main() {
                 x.blur(8);
                 println!("{} choices", wallpaper::choices(60).len());
             }
+            "steam" => {
+                let s = steam::read_all("", false);
+                let cached = s.friends.iter().filter(|f| !f.avatar_path.is_empty()).count();
+                let open: Vec<_> = s.friends.iter().filter(|f| f.open_tab).map(|f| f.display_name()).collect();
+                println!("installed={} user_id={} status={:?} friends={} cached_avatars={} open_tabs={:?} in {:?}", s.installed, s.user_id, s.my_status, s.friends.len(), cached, open, t.elapsed());
+                let l = wins::Lister::default();
+                let wins = l.list();
+                println!("chat_window={:?}", steam::chat_window(&wins, &s.friends));
+            }
             "web" => println!("{:?}", web::get("https://api.open-meteo.com/v1/forecast?latitude=52&longitude=21&current=temperature_2m").map(|t| t.len())),
             "privacy" => {
                 privacy::watch(show("in use"));

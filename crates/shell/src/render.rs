@@ -15,6 +15,7 @@ use smooth_core::ics::Event;
 use smooth_core::release::{Note, Release, Version};
 use smooth_core::removal::{Entry, Remove};
 use smooth_core::stash::{Picture, Sort, StashKind};
+use smooth_core::steam::{account_to_steam64, Friend, Persona, SteamState};
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::{Plan, Window};
@@ -192,6 +193,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "wifi" | "wifi-refreshing" => {
             st.net.scanning = name == "wifi-refreshing";
             What::Quick(Quick::Wifi)
+        }
+        "steam-bar" => {
+            st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::Steam];
+            return Some(vec![]);
+        }
+        "steam-compact" => {
+            st.steam_compact = true;
+            st.steam_mini = true;
+            What::Widget(Island::Steam)
         }
         "bluetooth" => What::Quick(Quick::Bluetooth),
         "mixer" | "mixer-empty" => {
@@ -667,6 +677,34 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     ];
     st.found = crate::jobs::Found { t3: Some(2), claude: true, ..Default::default() };
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
+    let f = |acc, name: &str, persona, game: &str, open_tab| Friend {
+        steam_id: account_to_steam64(acc),
+        account_id: acc,
+        name: name.into(),
+        nickname: String::new(),
+        persona,
+        game: game.into(),
+        avatar_path: String::new(),
+        open_tab,
+        active_tab: open_tab,
+        last_logoff: 0,
+    };
+    st.steam = SteamState {
+        installed: true,
+        user_id: account_to_steam64(100),
+        user_name: "Player".into(),
+        my_status: Persona::Online,
+        friends: vec![
+            f(101, "Maya", Persona::InGame, "Counter-Strike 2", true),
+            f(102, "Liam", Persona::Online, "", false),
+            f(103, "Noah", Persona::Online, "", true),
+            f(104, "Zoe", Persona::Away, "", false),
+            f(105, "Kai", Persona::Offline, "", false),
+        ],
+        has_api_presence: true,
+        api_error: None,
+    };
+    st.cfg.steam.pinned_chats = vec![account_to_steam64(101), account_to_steam64(102)];
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {
             st.screen.add(day.add(-d), a, 900 * (5 - i as i64) + d * 700);

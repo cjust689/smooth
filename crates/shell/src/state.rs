@@ -9,6 +9,7 @@ use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
+use smooth_core::steam::{MyStatus, SteamState};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
@@ -116,6 +117,10 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// Quick filter inside the Steam widget.
+    SteamFilter,
+    /// Optional Steam Web API key in settings.
+    SteamKey,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -193,6 +198,20 @@ pub enum Act {
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
+    /// Open a direct Steam chat with a friend.
+    SteamChat(u64),
+    /// Pin or unpin a Steam friend chat.
+    SteamPin(u64),
+    /// Switch Steam friend presence (Online, Away, Invisible).
+    SteamStatus(MyStatus),
+    /// Focus or open the Steam Friends & Chat window.
+    SteamFriends,
+    /// Snap Steam Friends & Chat into an always-on-top compact sidecar, or restore it.
+    ToggleMiniSteam,
+    /// Hide or show offline unpinned friends in the Steam widget.
+    ToggleSteamCompact,
+    /// Refresh Steam friends and presence immediately.
+    RefreshSteam,
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -408,6 +427,9 @@ pub struct State {
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
+    pub steam: SteamState,
+    pub steam_compact: bool,
+    pub steam_mini: bool,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
@@ -493,6 +515,9 @@ impl State {
             accounts: vec![],
             found: Default::default(),
             github: vec![],
+            steam: SteamState::default(),
+            steam_compact: false,
+            steam_mini: false,
             update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],

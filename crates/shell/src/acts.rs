@@ -211,6 +211,30 @@ impl App {
                     self.act(Act::Url(link), at);
                 }
             }
+            Act::SteamChat(steam_id) => {
+                if let Some(h) = self.steam_chat_window() {
+                    wins::activate(h);
+                }
+                self.act(Act::Url(smooth_core::steam::chat_uri(steam_id)), at);
+            }
+            Act::SteamPin(steam_id) => self.set(|c| c.steam.toggle_pin(steam_id)),
+            Act::SteamStatus(status) => {
+                self.st.steam.my_status = status.persona();
+                self.dirty |= topic::STEAM;
+                let u = status.uri().to_string();
+                util::thread("steam-status", move || {
+                    util::open(&u);
+                });
+            }
+            Act::SteamFriends => self.open_steam_friends(at),
+            Act::ToggleMiniSteam => self.toggle_mini_steam(at.monitor),
+            Act::ToggleSteamCompact => {
+                self.st.steam_compact ^= true;
+                self.dirty |= topic::STEAM | topic::VIEW;
+            }
+            Act::RefreshSteam => {
+                self.refresh_steam_now();
+            }
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
                 self.dismiss(id);
@@ -532,7 +556,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips => {}
+            Field::Search | Field::Filter | Field::Clips | Field::SteamFilter => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -608,6 +632,17 @@ impl App {
                 }
             }
             Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::SteamKey => {
+                if text.is_empty() {
+                    self.set_field(None);
+                } else if smooth_core::steam::valid_api_key(&text) {
+                    clear(self);
+                    self.set_field(None);
+                    self.set(|c| c.steam.api_key = text);
+                } else {
+                    self.say(tr("Invalid Steam Web API key"), "");
+                }
+            }
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -621,6 +656,10 @@ impl App {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
                 self.set(|c| c.feeds.github = name)
+            }
+            Field::SteamKey if !t.is_empty() && smooth_core::steam::valid_api_key(&t) => {
+                self.st.drafts.remove(&Field::SteamKey);
+                self.set(|c| c.steam.api_key = t);
             }
             _ => {}
         }

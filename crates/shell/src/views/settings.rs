@@ -189,6 +189,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Network => tr("Network"),
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
+        Island::Steam => "Steam",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
@@ -456,6 +457,12 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
+            if cfg.steam.api_key.is_empty() {
+                l.field(tr("Steam Web API"), tr("Optional key for live online and in-game status"), Field::SteamKey, tr("Paste API key"));
+                l.button(tr("Get a Steam Web API key"), tr("Opens Steam in your browser"), tr("Open"), Act::Url("https://steamcommunity.com/dev/apikey".into()));
+            } else {
+                l.button(tr("Steam Web API"), tr("Connected for live online and in-game status"), tr("Remove"), Act::Set(Rc::new(|c| c.steam.api_key.clear())));
+            }
         }
         Page::Privacy => {
             l.section(tr("What stays here"));

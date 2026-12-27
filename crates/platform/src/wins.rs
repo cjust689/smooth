@@ -314,6 +314,77 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
         true
     }
 }
+/// Saved placement of a window before snapping it into a compact always-on-top sidecar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedWin {
+    pub rect: Rect,
+    pub maximized: bool,
+}
+
+/// Read a window's current placement (normal rectangle and whether it is maximised).
+pub fn placement(h: isize) -> Option<SavedWin> {
+    unsafe {
+        let w = hwnd(h);
+        if h == 0 || !IsWindow(Some(w)).as_bool() {
+            return None;
+        }
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        GetWindowPlacement(w, &mut p).ok()?;
+        let hidden = IsIconic(w).as_bool();
+        let maximized = IsZoomed(w).as_bool() || hidden && p.flags.contains(WPF_RESTORETOMAXIMIZED);
+        let r = if !hidden && !maximized {
+            let mut cur = RECT::default();
+            if GetWindowRect(w, &mut cur).is_ok() {
+                cur
+            } else {
+                p.rcNormalPosition
+            }
+        } else {
+            p.rcNormalPosition
+        };
+        Some(SavedWin { rect: rect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32), maximized })
+    }
+}
+
+/// Whether the window is currently pinned always-on-top (`WS_EX_TOPMOST`).
+pub fn is_topmost(h: isize) -> bool {
+    h != 0 && unsafe { WINDOW_EX_STYLE(GetWindowLongW(hwnd(h), GWL_EXSTYLE) as u32).contains(WS_EX_TOPMOST) }
+}
+
+/// Snap a window into a compact floating rectangle, optionally pinned always-on-top.
+pub fn snap_mini(h: isize, r: Rect, topmost: bool) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        if h == 0 || !IsWindow(Some(w)).as_bool() {
+            return false;
+        }
+        if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
+            let _ = ShowWindow(w, SW_RESTORE);
+        }
+        let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let ok = SetWindowPos(w, Some(after), r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_SHOWWINDOW).is_ok();
+        if ok {
+            activate(h);
+        }
+        ok
+    }
+}
+
+/// Clear always-on-top and restore a window's previous rectangle and maximised state.
+pub fn restore_win(h: isize, saved: &SavedWin) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        if h == 0 || !IsWindow(Some(w)).as_bool() {
+            return false;
+        }
+        let r = saved.rect;
+        let ok = SetWindowPos(w, Some(HWND_NOTOPMOST), r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_SHOWWINDOW).is_ok();
+        if ok && saved.maximized {
+            let _ = ShowWindowAsync(w, SW_MAXIMIZE);
+        }
+        ok
+    }
+}
 fn id_of(m: HMONITOR) -> isize {
     m.0 as isize
 }
