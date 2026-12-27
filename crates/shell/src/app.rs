@@ -1881,9 +1881,9 @@ impl App {
         let Some(saved) = wins::placement(h) else { return };
         let screen = self.screen(monitor).or_else(|| self.screens.first());
         let Some(s) = screen else { return };
-        let w = 460.0f32.min(s.ctx.w * 0.44).max(360.0);
+        let w = 560.0f32.min(s.ctx.w * 0.48).max(420.0);
         let max_h = (s.ctx.h - crate::layout::STRIP - 28.0).max(360.0);
-        let h_ui = 680.0f32.min(max_h);
+        let h_ui = 700.0f32.min(max_h);
         let x_ui = (s.ctx.w - w - 14.0).max(14.0);
         let y_ui = match self.st.cfg.bar.edge {
             Edge::Bottom => (s.ctx.h - crate::layout::STRIP - 12.0 - h_ui).max(14.0),
