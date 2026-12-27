@@ -564,3 +564,4 @@ All quiet = 全部閒置
 Other = 其他
 {} waiting = {} 個等待中
 {} at work = {} 個執行中
+Keep on top = 置頂顯示

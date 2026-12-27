@@ -565,3 +565,4 @@ All quiet = Mọi thứ yên ắng
 Other = Khác
 {} waiting = {} đang chờ
 {} at work = {} đang làm
+Keep on top = Ghim luôn ở trên

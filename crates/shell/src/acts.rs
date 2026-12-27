@@ -53,6 +53,16 @@ impl App {
                 self.open(w, Some(at.monitor), from)
             }
             Act::Toggle(w) => {
+                if let What::Widget(i) = w {
+                    if let Some(p) = self.shown.pinned.iter().find(|p| p.island == i).cloned() {
+                        if p.monitor == at.monitor {
+                            self.unpin_widget(i);
+                        } else {
+                            self.move_pinned_widget(i, at.monitor, at.from);
+                        }
+                        return;
+                    }
+                }
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
@@ -236,6 +246,13 @@ impl App {
                     if let Some(id) = matched {
                         self.show(&id);
                     }
+                }
+            }
+            Act::PinWidget(island) => {
+                if self.st.pinned.contains(&island) {
+                    self.unpin_widget(island);
+                } else {
+                    self.pin_widget(island, at.monitor);
                 }
             }
             Act::NoteOpen(id) => {

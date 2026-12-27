@@ -198,6 +198,8 @@ pub enum Act {
         pid: u32,
         tool: String,
     },
+    /// Pin or unpin a widget panel so it stays floating on top of other windows.
+    PinWidget(Island),
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -439,6 +441,8 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// Widget panels currently pinned on top of other windows.
+    pub pinned: HashSet<Island>,
 }
 
 impl State {
@@ -519,6 +523,7 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            pinned: HashSet::new(),
         }
     }
     pub fn today(&self) -> Date {

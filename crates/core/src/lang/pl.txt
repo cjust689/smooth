@@ -561,3 +561,4 @@ All quiet = Wszystko spokojne
 Other = Inne
 {} waiting = {} czeka
 {} at work = {} pracuje
+Keep on top = Przypnij na wierzchu

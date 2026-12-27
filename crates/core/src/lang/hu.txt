@@ -562,3 +562,4 @@ All quiet = Minden csendes
 Other = Egyéb
 {} waiting = {} várakozik
 {} at work = {} dolgozik
+Keep on top = Rögzítés felülre

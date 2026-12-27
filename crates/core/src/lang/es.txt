@@ -564,3 +564,4 @@ All quiet = Todo tranquilo
 Other = Otros
 {} waiting = {} esperando
 {} at work = {} en marcha
+Keep on top = Mantener visible

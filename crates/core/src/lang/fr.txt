@@ -562,3 +562,4 @@ All quiet = Tout est calme
 Other = Autre
 {} waiting = {} en attente
 {} at work = {} au travail
+Keep on top = Garder au premier plan

@@ -561,3 +561,4 @@ All quiet = Всё спокойно
 Other = Другое
 {} waiting = {} ждёт
 {} at work = {} работает
+Keep on top = Закрепить поверх окон

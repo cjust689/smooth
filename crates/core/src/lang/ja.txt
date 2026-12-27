@@ -564,3 +564,4 @@ All quiet = 実行中なし
 Other = その他
 {} waiting = {} 件待機中
 {} at work = {} 件実行中
+Keep on top = 常に手前に表示

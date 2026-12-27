@@ -46,39 +46,73 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     }
 }
 
-fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
+/// Whether a widget panel supports pinning open above other windows.
+pub fn pinnable(i: Island) -> bool {
+    !matches!(i, Island::Apps | Island::Pill | Island::Status | Island::Tray | Island::ShowDesktop)
+}
+
+fn pin_button(ui: &mut Ui, r: Rect, island: Island) {
+    let pinned = ui.st.pinned.contains(&island);
+    let glyph = if pinned { g::UNPIN } else { g::PIN };
+    let label = if pinned { tr("Unpin") } else { tr("Keep on top") };
+    if pinned {
+        ui.p.fill(r, r.h / 2.0, ui.c.accent.alpha(0.18));
+        ui.p.icon(glyph, r, 14.0, ui.c.accent);
+    } else {
+        ui.p.icon(glyph, r, 14.0, ui.c.dim);
+    }
+    let s = ui.spot(r, label, r.h / 2.0, Act::PinWidget(island));
+    s.role = Role::Toggle(pinned);
+    s.tip = Some(label.into());
+}
+
+fn title(ui: &mut Ui, a: &mut Rect, island: Island, s: &str, right: &str) {
+    let pin = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
-    let w = ui.p.measure(right, 12.5, 400) + 4.0;
-    ui.right(right, h.cut_right(w), 12.5, 400, ui.c.dim);
+    if pinnable(island) {
+        h.cut_right(32.0);
+    }
+    if !right.is_empty() {
+        let w = (ui.p.measure(right, 12.5, 400) + 4.0).min(h.w * 0.58);
+        ui.right(right, h.cut_right(w), 12.5, 400, ui.c.dim);
+    }
     ui.text(s, h, 15.0, 600, ui.c.text);
+    if pinnable(island) {
+        pin_button(ui, pin, island);
+    }
 }
 
 pub fn draw(ui: &mut Ui, w: &What) {
     let (st, c) = (ui.st, ui.c);
-    let mut a = ui.p.area().inset(PAD, PAD);
+    let area = ui.p.area();
+    let mut a = area.inset(PAD, PAD);
     let i = match w {
         What::Weather => return weather(ui, a),
         What::Windows(id) => return app_windows(ui, id),
         What::Carried(h) => {
             if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
-                preview(ui, w, ui.p.area(), false, None);
+                preview(ui, w, area, false, None);
             }
             return;
         }
         What::Widget(i) => *i,
         _ => return,
     };
+    if pinnable(i) && st.pinned.contains(&i) {
+        // Quiet drag affordance centered in the top padding while pinned.
+        ui.p.fill(rect(area.cx() - 16.0, 6.0, 32.0, 3.0), 1.5, c.text.alpha(0.18));
+    }
     match i {
         Island::Memory => {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
-            title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
+            title(ui, &mut a, i, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
             big(ui, &mut a, v, tr("in use"));
             top(ui, a, true);
         }
         Island::Cpu => {
-            title(ui, &mut a, tr("Processor"), "");
+            title(ui, &mut a, i, tr("Processor"), "");
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);
             ui.card(r);
@@ -92,7 +126,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             top(ui, a, false);
         }
         Island::Network => {
-            title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
+            title(ui, &mut a, i, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
             let r = a.cut_top(138.0);
             a.cut_top(12.0);
             ui.card(r);
@@ -113,7 +147,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
         }
         Island::Disk => {
-            title(ui, &mut a, tr("Disks"), "");
+            title(ui, &mut a, i, tr("Disks"), "");
             a.cut_top(4.0);
             for d in &st.stats.disks {
                 let r = a.cut_top(72.0).inset(0.0, 4.0);
@@ -137,7 +171,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
-            title(ui, &mut a, tr("Wallpaper"), "");
+            title(ui, &mut a, i, tr("Wallpaper"), "");
             a.cut_top(4.0);
             let foot = a.cut_bottom(34.0);
             a.cut_bottom(10.0);
@@ -285,11 +319,11 @@ fn plans_height(st: &State) -> f32 {
 
 fn limits(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
-    let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
+    let gear = rect(a.right() - 58.0, a.y - 3.0, 30.0, 30.0);
     let what = if st.cfg.ai.count == Count::Left { tr("what is left") } else { tr("what is used") };
     let w = ui.p.measure(tr("AI limits"), 15.0, 600) + 9.0;
-    ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 30.0, 24.0), 12.5, 400, ui.c.faint);
-    title(ui, &mut a, tr("AI limits"), "");
+    ui.text(what, rect(a.x + w, a.y + 1.0, (a.w - w - 64.0).max(0.0), 24.0), 12.5, 400, ui.c.faint);
+    title(ui, &mut a, Island::Ai, tr("AI limits"), "");
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
     a.cut_top(4.0);
     if plans(st).next().is_none() {
@@ -389,10 +423,10 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
     } else {
         (tr("All quiet").to_string(), c.faint)
     };
-    let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
+    let gear = rect(a.right() - 58.0, a.y - 3.0, 30.0, 30.0);
     let w = ui.p.measure(tr("Agents"), 15.0, 600) + 9.0;
-    ui.text(&status_text, rect(a.x + w, a.y + 1.0, (a.w - w - 34.0).max(0.0), 24.0), 12.5, 400, status_col);
-    title(ui, &mut a, tr("Agents"), "");
+    ui.text(&status_text, rect(a.x + w, a.y + 1.0, (a.w - w - 66.0).max(0.0), 24.0), 12.5, 400, status_col);
+    title(ui, &mut a, Island::Agents, tr("Agents"), "");
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)));
     a.cut_top(4.0);
     ui.out.body = Some((a, agents_height(st)));
@@ -457,7 +491,7 @@ fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: 
 fn github(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let user = &st.cfg.feeds.github;
-    title(ui, &mut a, "GitHub", user);
+    title(ui, &mut a, Island::Github, "GitHub", user);
     if user.is_empty() || st.github.is_empty() {
         ui.empty(rect(a.x, a.y, a.w, a.h - 46.0), g::CODE, if user.is_empty() { tr("Whose contributions?") } else { tr("Nothing to show yet") }, tr("Enter a user name in settings"));
         ui.button(a.cut_bottom(36.0), None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Feeds)));
@@ -497,6 +531,7 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     let day = today.add(st.screen_day);
     let mut h = a.cut_top(34.0);
     a.cut_top(6.0);
+    pin_button(ui, h.cut_right(30.0).center(28.0, 28.0), Island::ScreenTime);
     if st.screen_day < 0 {
         ui.icon_button(h.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Next day"), Act::ScreenDay(st.screen_day + 1));
     } else {

@@ -39,6 +39,11 @@ pub enum Grab {
     /// An app being moved along the bar.
     App(String, isize),
     Island(Island),
+    /// A pinned widget being dragged across the screen(s).
+    Pinned {
+        island: Island,
+        grip: (f32, f32),
+    },
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -175,6 +180,10 @@ impl App {
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
+            }
+            Grab::Pinned { island, grip } => {
+                let (island, grip) = (*island, *grip);
+                self.drag_pinned(n, island, grip, sx, sy);
             }
             Grab::Window => {}
         }
@@ -354,6 +363,20 @@ impl App {
             return;
         }
         let Some((slot, place)) = hit else { return };
+        if let Slot::Pinned(island) = slot {
+            if self.shown.panel.is_some() && !self.panel().is_some_and(crate::overlay::in_the_middle) {
+                self.close(false);
+            }
+            self.raise_pinned_widget(n, island);
+            if place.is_none() && button == Button::Left {
+                if let Some(r) = self.screens[n].surface(slot).map(|s| s.rect) {
+                    win::capture(Some(h));
+                    self.shown.dragged = Some(island);
+                    self.grab = Grab::Pinned { island, grip: (x - r.x, y - r.y) };
+                }
+                return;
+            }
+        }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
@@ -479,6 +502,11 @@ impl App {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Pinned { .. } => {
+                self.shown.dragged = None;
+                self.aside();
+                self.dirty |= topic::VIEW;
+            }
             Grab::Window => self.drop_window(),
             _ => {}
         }
@@ -505,6 +533,11 @@ impl App {
             }
             Grab::Island(..) => {
                 self.shown.held = None;
+                self.dirty |= topic::VIEW;
+            }
+            Grab::Pinned { .. } => {
+                self.shown.dragged = None;
+                self.aside();
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => {

@@ -562,3 +562,4 @@ All quiet = Vše v klidu
 Other = Ostatní
 {} waiting = {} čeká
 {} at work = {} pracuje
+Keep on top = Připnout navrch

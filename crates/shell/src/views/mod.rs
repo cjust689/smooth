@@ -43,6 +43,7 @@ pub mod topic {
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
     pub const AGENTS: u32 = 1 << 25;
+    pub const PIN: u32 = 1 << 26;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -80,13 +81,17 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
-        What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
-        What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
+        What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS | PIN,
+        What::Island(I::Ai) => LIMITS | CLOCK,
+        What::Widget(I::Ai) => LIMITS | CLOCK | PIN,
         What::Island(I::Agents) => AGENTS | CLOCK,
-        What::Widget(I::Agents) => AGENTS | ICONS | CLOCK,
-        What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
-        What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
-        What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
+        What::Widget(I::Agents) => AGENTS | ICONS | CLOCK | PIN,
+        What::Island(I::Github) => GITHUB,
+        What::Widget(I::Github) => GITHUB | PIN,
+        What::Island(I::ScreenTime) => SCREEN | ICONS | VIEW,
+        What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW | PIN,
+        What::Island(I::Wallpaper) => WALL | ICONS,
+        What::Widget(I::Wallpaper) => WALL | ICONS | PIN,
         What::Widget(_) => VIEW,
         What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,

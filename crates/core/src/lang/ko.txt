@@ -563,3 +563,4 @@ All quiet = 모두 조용함
 Other = 기타
 {} waiting = {}개 대기 중
 {} at work = {}개 작업 중
+Keep on top = 항상 위에 고정

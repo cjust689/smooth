@@ -564,3 +564,4 @@ All quiet = Her şey sakin
 Other = Diğer
 {} waiting = {} bekliyor
 {} at work = {} çalışıyor
+Keep on top = Üstte tut
