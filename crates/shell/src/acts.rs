@@ -212,7 +212,22 @@ impl App {
                 }
             }
             Act::FocusAgent { pid, tool } => {
-                if let Some(h) = smooth_platform::agents::window_for_pid(pid, &self.st.wins) {
+                let win = smooth_platform::agents::window_for_pid(pid, &self.st.wins).or_else(|| {
+                    let stems: &[&str] = match tool.as_str() {
+                        "VS Code" => &["code", "code - insiders"],
+                        "Antigravity" => &["antigravity"],
+                        _ => &[],
+                    };
+                    self.st
+                        .wins
+                        .iter()
+                        .find(|w| {
+                            let stem = std::path::Path::new(&w.exe).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+                            stems.contains(&stem.as_str())
+                        })
+                        .map(|w| w.hwnd)
+                });
+                if let Some(h) = win {
                     self.close(false);
                     wins::activate(h);
                 } else {

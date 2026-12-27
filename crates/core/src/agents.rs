@@ -195,7 +195,7 @@ impl ServiceStatus {
     }
 }
 
-/// Parse an ISO-8601 UTC/offset timestamp like `2026-12-26T17:50:51.000Z` into Unix seconds.
+/// Parse an ISO-8601 UTC/offset timestamp like `2026-12-26T17:50:51.000Z` or `2026-12-26 17:50:51+00:00` into Unix seconds.
 pub fn parse_timestamp(s: &str) -> i64 {
     let s = s.trim();
     let Some(day) = s.get(..10).and_then(Date::parse) else { return 0 };
@@ -280,15 +280,37 @@ pub fn agents(rows: &[Row]) -> Vec<Agent> {
 }
 
 /// Combine T3 Code threads and standalone sessions, skipping any standalone session that belongs to a T3 Code thread.
+/// If the same standalone session appears from two sources (e.g. VS Code index and Codex rollout), keeps the more urgent live state.
 pub fn merge(t3: Vec<Agent>, standalone: Vec<Agent>, t3_sessions: &HashSet<String>) -> Vec<Agent> {
-    let mut seen: HashSet<String> = HashSet::with_capacity(t3.len() + standalone.len());
     let mut out = Vec::with_capacity(t3.len() + standalone.len());
+    let mut seen_t3: HashSet<String> = HashSet::with_capacity(t3.len());
     for a in t3 {
-        seen.insert(a.id.clone());
+        seen_t3.insert(a.id.clone());
         out.push(a);
     }
     for a in standalone {
-        if !t3_sessions.contains(&a.id) && seen.insert(a.id.clone()) {
+        if t3_sessions.contains(&a.id) || seen_t3.contains(&a.id) {
+            continue;
+        }
+        if let Some(existing) = out.iter_mut().find(|x| !x.is_t3() && x.id == a.id) {
+            if a.phase.rank() > existing.phase.rank() {
+                existing.phase = a.phase;
+            }
+            if !a.title.is_empty() && (existing.title.is_empty() || existing.title == existing.project || existing.title == existing.source_name()) {
+                existing.title = a.title;
+            }
+            if existing.project.is_empty() && !a.project.is_empty() {
+                existing.project = a.project;
+            }
+            let prefer_source = match (&existing.source, &a.source) {
+                (Source::Standalone { tool: et, pid: ep }, Source::Standalone { tool: nt, pid: np }) => (nt == "VS Code" && et != "VS Code") || (*ep == 0 && *np != 0),
+                _ => false,
+            };
+            if prefer_source {
+                existing.source = a.source;
+            }
+            existing.updated_at = existing.updated_at.max(a.updated_at);
+        } else {
             out.push(a);
         }
     }
@@ -412,12 +434,24 @@ pub fn short_title(text: &str) -> String {
     out
 }
 
+/// Extract the trailing UUID from a Codex rollout stem (`rollout-YYYY-MM-DDTHH-MM-SS-<uuid>`).
+fn codex_fallback_id(stem: &str) -> &str {
+    if stem.starts_with("rollout-") && stem.len() > 36 {
+        let tail = &stem[stem.len() - 36..];
+        if tail.bytes().filter(|&b| b == b'-').count() == 4 {
+            return tail;
+        }
+    }
+    stem
+}
+
 /// Read live status from a Codex CLI / VS Code session rollout `.jsonl`.
 /// Returns `None` for sessions originated by T3 Code (already tracked via SQLite).
 pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: u32) -> Option<Agent> {
-    let mut id = fallback_id.to_string();
+    let mut id = codex_fallback_id(fallback_id).to_string();
     let mut project = String::new();
     let mut title = String::new();
+    let mut tool = "Codex".to_string();
     let mut phase = Phase::Idle;
     let mut updated = mtime;
     let mut any_turn = false;
@@ -434,8 +468,14 @@ pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: 
         match kind {
             "session_meta" => {
                 if let Some(p) = payload {
-                    if p.get("originator").and_then(Value::as_str).is_some_and(|o| o.to_ascii_lowercase().starts_with("t3")) {
-                        return None;
+                    if let Some(orig) = p.get("originator").and_then(Value::as_str) {
+                        let lo = orig.to_ascii_lowercase();
+                        if lo.starts_with("t3") {
+                            return None;
+                        }
+                        if lo.contains("vscode") {
+                            tool = "VS Code".into();
+                        }
                     }
                     if let Some(sid) = p.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                         id = sid.to_string();
@@ -445,19 +485,40 @@ pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: 
                     }
                 }
             }
+            "response_item" => {
+                let Some(p) = payload else { continue };
+                let ptype = p.get("type").and_then(Value::as_str).unwrap_or_default();
+                let is_final = ptype == "message" && p.get("phase").and_then(Value::as_str) == Some("final_answer");
+                if !ptype.is_empty() && !is_final {
+                    any_turn = true;
+                    if !phase.waits() {
+                        phase = Phase::Working;
+                    }
+                }
+            }
+            "token_usage_record" => {
+                any_turn = true;
+                if !phase.waits() {
+                    phase = Phase::Working;
+                }
+            }
             "event_msg" => {
                 let Some(p) = payload else { continue };
                 match p.get("type").and_then(Value::as_str).unwrap_or_default() {
                     "user_message" => {
+                        any_turn = true;
+                        phase = Phase::Working;
                         if title.is_empty() {
                             if let Some(msg) = p.get("message").and_then(Value::as_str) {
                                 title = short_title(msg);
                             }
                         }
                     }
-                    "task_started" => {
+                    "task_started" | "item_completed" | "agent_reasoning" | "agent_message" | "exec_command_begin" | "exec_command_end" | "patch_apply_begin" | "patch_apply_end" | "token_count" => {
                         any_turn = true;
-                        phase = Phase::Working;
+                        if !phase.waits() {
+                            phase = Phase::Working;
+                        }
                     }
                     "request_user_input" => {
                         any_turn = true;
@@ -484,24 +545,15 @@ pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: 
     if !any_turn {
         return None;
     }
-    // A crashed or closed session can leave `task_started` without a matching end event.
-    if phase.active() && pid == 0 && now > 0 && now.saturating_sub(updated) > 120 {
+    // A crashed or closed session can leave mid-turn events without `task_complete`.
+    let max_quiet = if pid != 0 { 300 } else { 120 };
+    if phase.active() && now > 0 && now.saturating_sub(updated) > max_quiet {
         phase = Phase::Idle;
     }
     if title.is_empty() {
-        title = if project.is_empty() { "Codex".into() } else { project.clone() };
+        title = if project.is_empty() { tool.clone() } else { project.clone() };
     }
-    Some(Agent {
-        id,
-        title,
-        project,
-        run: String::new(),
-        phase,
-        service: Service::OpenAi,
-        provider: Service::OpenAi.name().into(),
-        source: Source::Standalone { tool: "Codex".into(), pid },
-        updated_at: updated,
-    })
+    Some(Agent { id, title, project, run: String::new(), phase, service: Service::OpenAi, provider: Service::OpenAi.name().into(), source: Source::Standalone { tool, pid }, updated_at: updated })
 }
 
 /// Read live status from a standalone Claude Code session `.jsonl`.
@@ -570,7 +622,8 @@ pub fn claude_session(jsonl: &str, fallback_id: &str, fallback_project: &str, mt
     if !any_turn {
         return None;
     }
-    if phase.active() && pid == 0 && now > 0 && now.saturating_sub(updated) > 90 {
+    let max_quiet = if pid != 0 { 300 } else { 90 };
+    if phase.active() && now > 0 && now.saturating_sub(updated) > max_quiet {
         phase = Phase::Idle;
     }
     if title.is_empty() {
@@ -668,7 +721,8 @@ pub fn copilot_session(events_jsonl: &str, workspace_yaml: &str, fallback_id: &s
     if !any_turn {
         return None;
     }
-    if phase.active() && pid == 0 && now > 0 && now.saturating_sub(updated) > 120 {
+    let max_quiet = if pid != 0 { 300 } else { 120 };
+    if phase.active() && now > 0 && now.saturating_sub(updated) > max_quiet {
         phase = Phase::Idle;
     }
     if title.is_empty() {
@@ -747,7 +801,8 @@ pub fn gemini_session(content: &str, fallback_id: &str, fallback_project: &str, 
     if !any_turn {
         return None;
     }
-    if phase.active() && pid == 0 && now > 0 && now.saturating_sub(updated) > 120 {
+    let max_quiet = if pid != 0 { 300 } else { 120 };
+    if phase.active() && now > 0 && now.saturating_sub(updated) > max_quiet {
         phase = Phase::Idle;
     }
     if title.is_empty() {
@@ -764,6 +819,199 @@ pub fn gemini_session(content: &str, fallback_id: &str, fallback_project: &str, 
         source: Source::Standalone { tool: "Gemini CLI".into(), pid },
         updated_at: updated,
     })
+}
+
+/// Extract an underlying SDK/session UUID from VS Code `agent-host.db` `chats_v2.provider_data`.
+pub fn vscode_provider_session_id(provider_data: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(provider_data).ok()?;
+    for key in ["sdkSessionId", "sessionId", "threadId"] {
+        if let Some(s) = v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+/// Extract the folder name from VS Code's `workspace.json` (`{"folder": "file:///..."}`).
+pub fn vscode_workspace_project(json: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return String::new() };
+    let uri = v.get("folder").or_else(|| v.get("workspace")).and_then(Value::as_str).unwrap_or_default();
+    let decoded = uri.replace("%20", " ").replace("%3A", ":").replace("%3a", ":");
+    path_name(&decoded)
+}
+
+/// Parse VS Code's `chat.ChatSessionStore.index` JSON (Copilot Chat, Agent Host Codex/Claude/Copilot, BYOK Gemini).
+/// `id_aliases`: maps VS Code session UUID -> underlying CLI/SDK session UUID so duplicate log entries merge cleanly.
+/// `live_mtimes`: maps VS Code session UUID -> `agentSessionData/<uuid>/session.db` modification time in Unix seconds.
+pub fn vscode_chat_index(
+    json: &str,
+    project: &str,
+    now: i64,
+    code_pid: u32,
+    id_aliases: &std::collections::HashMap<String, String>,
+    live_mtimes: &std::collections::HashMap<String, i64>,
+) -> Vec<Agent> {
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
+    let Some(entries) = v.get("entries").and_then(Value::as_object) else { return vec![] };
+    let mut out = Vec::new();
+    for entry in entries.values() {
+        if entry.get("isEmpty").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(raw_id) = entry.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+        let (scheme, uuid) = match raw_id.split_once(":/") {
+            Some((s, rest)) => (s, rest.trim_start_matches('/')),
+            None => ("", raw_id),
+        };
+        let mut updated = entry.get("lastMessageDate").and_then(Value::as_i64).unwrap_or(0);
+        if updated > 100_000_000_000 {
+            updated /= 1000;
+        }
+        if let Some(ended) = entry.pointer("/timing/lastRequestEnded").and_then(Value::as_i64) {
+            let secs = if ended > 100_000_000_000 { ended / 1000 } else { ended };
+            updated = updated.max(secs);
+        }
+        let db_mtime = live_mtimes.get(uuid).copied().unwrap_or(0);
+        updated = updated.max(db_mtime);
+        let live_db = code_pid != 0 && db_mtime > 0 && now > 0 && now.saturating_sub(db_mtime) <= 30;
+        // VS Code `ResponseModelState`: 0=Pending, 1=Complete, 2=Cancelled, 3=Failed, 4=NeedsInput.
+        let state = entry.get("lastResponseState").and_then(Value::as_i64);
+        let mut phase = if live_db {
+            Phase::Working
+        } else {
+            match state {
+                Some(0) => Phase::Working,
+                Some(4) => Phase::Question,
+                Some(3) => Phase::Failed,
+                Some(1) => Phase::Done,
+                Some(2) => Phase::Idle,
+                _ => Phase::Idle,
+            }
+        };
+        if phase == Phase::Working && !live_db && (code_pid == 0 || now > 0 && now.saturating_sub(updated) > 300) {
+            phase = Phase::Idle;
+        }
+        if phase == Phase::Question && (code_pid == 0 || now > 0 && now.saturating_sub(updated) > 1800) {
+            phase = Phase::Idle;
+        }
+        if !phase.active() && !within(updated, now, PANEL_RECENT) {
+            continue;
+        }
+        let vendor = entry.pointer("/inputState/selectedModel/metadata/vendor").and_then(Value::as_str).unwrap_or_default();
+        let ident = entry.pointer("/inputState/selectedModel/identifier").and_then(Value::as_str).unwrap_or_default();
+        let service = vscode_service(scheme, vendor, ident);
+        let provider = if service != Service::Other { service.name().into() } else { provider_label(if !vendor.is_empty() { vendor } else { scheme }, service) };
+        let title = entry.get("title").and_then(Value::as_str).map(short_title).filter(|t| !t.is_empty()).unwrap_or_else(|| if project.is_empty() { provider.clone() } else { project.to_string() });
+        let canonical_id = id_aliases.get(uuid).cloned().unwrap_or_else(|| uuid.to_string());
+        out.push(Agent {
+            id: canonical_id,
+            title,
+            project: project.to_string(),
+            run: String::new(),
+            phase,
+            service,
+            provider,
+            source: Source::Standalone { tool: "VS Code".into(), pid: code_pid },
+            updated_at: updated,
+        });
+    }
+    out
+}
+
+fn vscode_service(scheme: &str, vendor: &str, ident: &str) -> Service {
+    let s = scheme.to_ascii_lowercase();
+    if s.contains("claude") {
+        return Service::Claude;
+    }
+    if s.contains("codex") || s.contains("openai") {
+        return Service::OpenAi;
+    }
+    if s.contains("gemini") || s.contains("antigravity") {
+        return Service::Gemini;
+    }
+    if s.contains("copilot") {
+        return Service::Copilot;
+    }
+    let v = Service::from_provider(vendor);
+    if v != Service::Other {
+        return v;
+    }
+    let i = Service::from_provider(ident);
+    if i != Service::Other {
+        return i;
+    }
+    // Local VS Code chat sessions without an external scheme belong to GitHub Copilot Chat.
+    Service::Copilot
+}
+
+/// One row from Antigravity's local `conversation_summaries.db` (standalone app or VS Code Antigravity extension).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AntigravityRow {
+    pub id: String,
+    pub title: String,
+    pub workspace_uris: String,
+    pub status: String,
+    pub updated_at: i64,
+    pub not_fully_idle: bool,
+    pub has_waiting_steps: bool,
+}
+
+/// Convert an Antigravity conversation summary row into an `Agent`.
+pub fn antigravity_agent(r: &AntigravityRow, now: i64, pid: u32, tool: &str) -> Option<Agent> {
+    if r.id.is_empty() {
+        return None;
+    }
+    let st = r.status.to_ascii_uppercase();
+    let mut phase = if r.has_waiting_steps || st.contains("WAIT") {
+        Phase::Question
+    } else if st.contains("RUN") || st.contains("PROGRESS") || r.not_fully_idle {
+        Phase::Working
+    } else if st.contains("FAIL") || st.contains("ERROR") {
+        Phase::Failed
+    } else if st.contains("IDLE") || st.contains("COMPLETE") {
+        Phase::Done
+    } else {
+        Phase::Idle
+    };
+    let max_quiet = if pid != 0 { 300 } else { 120 };
+    if phase.active() && now > 0 && now.saturating_sub(r.updated_at) > max_quiet {
+        phase = Phase::Idle;
+    }
+    if !phase.active() && !within(r.updated_at, now, PANEL_RECENT) {
+        return None;
+    }
+    let project = extract_workspace_project(&r.workspace_uris);
+    let title = short_title(&r.title);
+    let title = if title.is_empty() {
+        if project.is_empty() {
+            tool.to_string()
+        } else {
+            project.clone()
+        }
+    } else {
+        title
+    };
+    Some(Agent {
+        id: r.id.clone(),
+        title,
+        project,
+        run: String::new(),
+        phase,
+        service: Service::Gemini,
+        provider: Service::Gemini.name().into(),
+        source: Source::Standalone { tool: tool.to_string(), pid },
+        updated_at: r.updated_at,
+    })
+}
+
+fn extract_workspace_project(uris: &str) -> String {
+    let first = if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(uris) {
+        arr.first().and_then(Value::as_str).unwrap_or_default().to_string()
+    } else {
+        uris.split([',', '\n']).next().unwrap_or_default().trim().to_string()
+    };
+    let decoded = first.replace("%20", " ").replace("%3A", ":").replace("%3a", ":");
+    path_name(&decoded)
 }
 
 #[cfg(test)]
@@ -896,7 +1144,73 @@ mod tests {
     #[test]
     fn parses_iso_timestamps() {
         assert_eq!(parse_timestamp("1970-01-02T00:00:10.500Z"), DAY + 10);
+        assert_eq!(parse_timestamp("1970-01-02 00:00:10.500+00:00"), DAY + 10);
         assert_eq!(parse_timestamp("1970-01-01T02:00:00+02:00"), 0);
         assert_eq!(parse_timestamp("not-a-date"), 0);
+    }
+    #[test]
+    fn detects_active_vscode_codex_copilot_claude_and_antigravity_sessions() {
+        let now = 1_798_312_500;
+        // Long Codex turn inside VS Code where `task_started` scrolled past the tail slice.
+        let long_codex = r#"{"type":"session_meta","payload":{"id":"cx-1","cwd":"T:\\Projects\\app","originator":"vscode_agent_host"}}
+{"type":"event_msg","payload":{"type":"task_complete"}}
+{"type":"response_item","payload":{"type":"custom_tool_call"}}
+{"type":"event_msg","payload":{"type":"token_count"}}"#;
+        let cx = codex_session(long_codex, "f", now - 4, now, 999).unwrap();
+        assert_eq!((cx.service, cx.phase, cx.source_name()), (Service::OpenAi, Phase::Working, "VS Code"));
+        // Even if session_meta is absent, rollout filenames normalize to their trailing UUID.
+        let cx_fallback = codex_session(r#"{"type":"event_msg","payload":{"type":"task_started"}}"#, "rollout-2026-12-26T12-34-44-01a2b36b-5082-7363-9d36-5ee459327550", now - 2, now, 999).unwrap();
+        assert_eq!(cx_fallback.id, "01a2b36b-5082-7363-9d36-5ee459327550");
+
+        // VS Code ChatSessionStore.index covering Codex (live session.db), Copilot (NeedsInput), Claude (Complete).
+        let idx = format!(
+            r#"{{"entries":{{
+              "a":{{"sessionId":"agent-host-codex:/vs-1","title":"Refactor bar","lastMessageDate":{},"lastResponseState":2,"isEmpty":false,"inputState":{{"selectedModel":{{"identifier":"agent-host-codex:gpt","metadata":{{"vendor":"agent-host-codex"}}}}}}}},
+              "b":{{"sessionId":"agent-host-copilotcli:/vs-2","title":"Fix tests","lastMessageDate":{},"lastResponseState":4,"isEmpty":false,"inputState":{{"selectedModel":{{"identifier":"agent-host-copilotcli:auto","metadata":{{"vendor":"agent-host-copilotcli"}}}}}}}},
+              "c":{{"sessionId":"agent-host-claude:/vs-3","title":"Review PR","lastMessageDate":{},"lastResponseState":1,"isEmpty":false,"inputState":{{"selectedModel":{{"identifier":"agent-host-claude:sonnet","metadata":{{"vendor":"agent-host-claude"}}}}}}}},
+              "d":{{"sessionId":"local-1","title":"","lastMessageDate":{},"lastResponseState":1,"isEmpty":true}}
+            }}}}"#,
+            (now - 200) * 1000,
+            (now - 30) * 1000,
+            (now - 60) * 1000,
+            (now - 10) * 1000,
+        );
+        let aliases = std::collections::HashMap::from([("vs-1".to_string(), "cx-1".to_string())]);
+        let live = std::collections::HashMap::from([("vs-1".to_string(), now - 3)]);
+        let vs = vscode_chat_index(&idx, "smooth", now, 1234, &aliases, &live);
+        assert_eq!(vs.len(), 3);
+        let find = |id: &str| vs.iter().find(|a| a.id == id).unwrap();
+        assert_eq!((find("cx-1").service, find("cx-1").phase, find("cx-1").title.as_str()), (Service::OpenAi, Phase::Working, "Refactor bar"));
+        assert_eq!((find("vs-2").service, find("vs-2").phase), (Service::Copilot, Phase::Question));
+        assert_eq!((find("vs-3").service, find("vs-3").phase), (Service::Claude, Phase::Done));
+
+        // Merging VS Code entry + Codex rollout deduplicates on canonical id `cx-1` and keeps title + Working.
+        // Merging a Claude SDK rollout (`Working`) with its aliased VS Code entry (`Done`) upgrades source to VS Code.
+        let cl_working = claude_session(r#"{"sessionId":"cl-sdk","cwd":"T:\\Projects\\smooth","type":"user","message":{"role":"user","content":"Check PR"}}"#, "cl-sdk", "", now - 5, now, 0).unwrap();
+        let aliases2 = std::collections::HashMap::from([("vs-1".to_string(), "cx-1".to_string()), ("vs-3".to_string(), "cl-sdk".to_string())]);
+        let vs2 = vscode_chat_index(&idx, "smooth", now, 1234, &aliases2, &live);
+        let merged = merge(vec![], [vec![cx, cl_working], vs2].concat(), &HashSet::new());
+        assert_eq!(merged.iter().filter(|a| a.id == "cx-1").count(), 1);
+        assert_eq!(merged.iter().find(|a| a.id == "cx-1").unwrap().title, "Refactor bar");
+        let cl_merged = merged.iter().find(|a| a.id == "cl-sdk").unwrap();
+        assert_eq!((cl_merged.phase, cl_merged.source_name()), (Phase::Working, "VS Code"));
+
+        // Antigravity row from conversation_summaries.db.
+        let ag = antigravity_agent(
+            &AntigravityRow {
+                id: "ag-1".into(),
+                title: "Build widget".into(),
+                workspace_uris: r#"["file:///t%3A/Projects/git/smooth"]"#.into(),
+                status: "CASCADE_RUN_STATUS_RUNNING".into(),
+                updated_at: now - 5,
+                not_fully_idle: true,
+                has_waiting_steps: false,
+            },
+            now,
+            555,
+            "VS Code",
+        )
+        .unwrap();
+        assert_eq!((ag.service, ag.phase, ag.project.as_str(), ag.source_name()), (Service::Gemini, Phase::Working, "smooth", "VS Code"));
     }
 }

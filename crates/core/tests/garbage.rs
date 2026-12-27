@@ -131,6 +131,27 @@ fn agent_sessions() {
     feed(&[r#"{"sessionId":"g1","messages":[{"role":"user","parts":[{"text":"Hi"}]}]}"#], |t| {
         let _ = (agents::gemini_session(t, "id", "proj", 100, 110, 1), agents::provider_driver(t), agents::parse_timestamp(t));
     });
+    let empty_str = std::collections::HashMap::new();
+    let empty_ts = std::collections::HashMap::new();
+    feed(
+        &[
+            r#"{"entries":{"a":{"sessionId":"agent-host-codex:/id1","title":"Fix","lastMessageDate":1798312500000,"lastResponseState":0,"isEmpty":false}}}"#,
+            r#"{"sdkSessionId":"s1","folder":"file:///t%3A/Projects/smooth"}"#,
+        ],
+        |t| {
+            let _ = (
+                agents::vscode_chat_index(t, "proj", 1798312510, 1, &empty_str, &empty_ts),
+                agents::vscode_provider_session_id(t),
+                agents::vscode_workspace_project(t),
+                agents::antigravity_agent(
+                    &agents::AntigravityRow { id: "a".into(), title: t.into(), workspace_uris: t.into(), status: t.into(), updated_at: 100, not_fully_idle: false, has_waiting_steps: false },
+                    110,
+                    1,
+                    "VS Code",
+                ),
+            );
+        },
+    );
 }
 
 #[test]

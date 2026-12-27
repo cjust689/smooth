@@ -2,7 +2,7 @@
 use crate::sqlite::Db;
 use crate::util::{now, process_path, text};
 use crate::wins::Win;
-use smooth_core::agents::{self, Agent, Row, PANEL_RECENT};
+use smooth_core::agents::{self, Agent, AntigravityRow, Row, Source, PANEL_RECENT};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::fs::File;
@@ -138,25 +138,32 @@ pub fn window_for_pid(pid: u32, wins: &[Win]) -> Option<isize> {
 #[derive(Default)]
 struct LivePids {
     claude: u32,
+    claude_vscode: bool,
     codex: u32,
     gemini: u32,
     copilot: u32,
+    code: u32,
+    antigravity_app: u32,
+    antigravity_vscode: u32,
 }
 
-/// Find non-T3-Code standalone agent process IDs so active sessions know their process is alive and clickable.
+/// Find non-T3-Code standalone and IDE agent process IDs so active sessions know their host is alive and clickable.
 fn live_standalone_pids() -> LivePids {
     let procs = processes();
     let parents: HashMap<u32, u32> = procs.iter().map(|p| (p.pid, p.parent)).collect();
     let mut t3_roots: HashSet<u32> = HashSet::new();
+    let mut code_pids: HashSet<u32> = HashSet::new();
     for p in &procs {
         if p.name.starts_with("t3 code") || p.name == "t3.exe" || p.name == "t3-resource-monitor.exe" {
             t3_roots.insert(p.pid);
+        } else if p.name == "code.exe" || p.name == "code - insiders.exe" {
+            code_pids.insert(p.pid);
         }
     }
-    let is_t3_descendant = |pid: u32| -> bool {
+    let has_ancestor = |pid: u32, set: &HashSet<u32>| -> bool {
         let mut cur = pid;
         for _ in 0..24 {
-            if t3_roots.contains(&cur) {
+            if set.contains(&cur) {
                 return true;
             }
             let Some(&next) = parents.get(&cur) else { break };
@@ -168,16 +175,32 @@ fn live_standalone_pids() -> LivePids {
         false
     };
     let mut live = LivePids::default();
+    // Pick the top-level VS Code browser process (one whose parent is not Code.exe) so window_for_pid hits directly.
     for p in &procs {
-        if is_t3_descendant(p.pid) {
+        if code_pids.contains(&p.pid) && !code_pids.contains(&p.parent) {
+            live.code = p.pid;
+            break;
+        }
+    }
+    if live.code == 0 {
+        if let Some(&pid) = code_pids.iter().next() {
+            live.code = pid;
+        }
+    }
+    for p in &procs {
+        if has_ancestor(p.pid, &t3_roots) {
             continue;
         }
         match p.name.as_str() {
-            "claude.exe" if live.claude == 0 => {
-                // Skip Claude Desktop Electron helper processes; prefer the CLI binary.
+            "claude.exe" => {
+                // Skip Claude Desktop Electron helper processes; prefer the CLI or VS Code extension binary.
                 let path = process_path(p.pid).unwrap_or_default().to_ascii_lowercase();
                 if !path.contains("anthropicclaude") && !path.contains(r"\.t3\") {
-                    live.claude = p.pid;
+                    let in_vscode = path.contains(r"\.vscode\");
+                    if live.claude == 0 || !in_vscode {
+                        live.claude = p.pid;
+                        live.claude_vscode = in_vscode;
+                    }
                 }
             }
             "codex.exe" => {
@@ -190,9 +213,9 @@ fn live_standalone_pids() -> LivePids {
                     }
                 }
             }
-            "copilot.exe" if live.copilot == 0 => {
+            "copilot.exe" | "copilot-runtime.exe" => {
                 let path = process_path(p.pid).unwrap_or_default().to_ascii_lowercase();
-                if !path.contains(r"\.t3\") {
+                if !path.contains(r"\.t3\") && (live.copilot == 0 || p.name == "copilot.exe") {
                     live.copilot = p.pid;
                 }
             }
@@ -200,6 +223,18 @@ fn live_standalone_pids() -> LivePids {
                 let path = process_path(p.pid).unwrap_or_default().to_ascii_lowercase();
                 if !path.contains(r"\.t3\") {
                     live.gemini = p.pid;
+                }
+            }
+            "antigravity.exe" if live.antigravity_app == 0 => {
+                live.antigravity_app = p.pid;
+            }
+            "agy.exe" => {
+                if has_ancestor(p.pid, &code_pids) {
+                    if live.antigravity_vscode == 0 {
+                        live.antigravity_vscode = p.pid;
+                    }
+                } else if live.antigravity_app == 0 {
+                    live.antigravity_app = p.pid;
                 }
             }
             _ => {}
@@ -217,25 +252,40 @@ fn mtime_secs(p: &Path) -> Option<i64> {
 }
 
 /// Read the beginning and tail of a log file so large transcripts stay cheap to inspect.
+/// Always keeps complete initial lines (up to 256 KiB) so large `session_meta` headers parse intact.
 fn read_head_and_tail(path: &Path, head_bytes: usize, tail_bytes: usize) -> Option<String> {
     let mut f = File::open(path).ok()?;
     let len = f.metadata().ok()?.len() as usize;
+    let max_head = head_bytes.max(256 << 10);
     if len <= head_bytes + tail_bytes {
         let mut buf = Vec::with_capacity(len);
         f.read_to_end(&mut buf).ok()?;
         return Some(String::from_utf8_lossy(&buf).into_owned());
     }
-    let mut head = vec![0u8; head_bytes];
+    let read_len = len.min(max_head);
+    let mut head = vec![0u8; read_len];
     f.read_exact(&mut head).ok()?;
-    f.seek(SeekFrom::Start((len - tail_bytes) as u64)).ok()?;
-    let mut tail = Vec::with_capacity(tail_bytes);
-    f.read_to_end(&mut tail).ok()?;
+    // Keep at least the full first line (plus any additional complete lines up to `head_bytes`).
+    let cut = match head.iter().position(|&b| b == b'\n') {
+        Some(first_nl) if first_nl >= head_bytes => first_nl + 1,
+        Some(_) => head[..head_bytes].iter().rposition(|&b| b == b'\n').map_or(head_bytes, |p| p + 1),
+        None => head.len(),
+    };
+    head.truncate(cut);
     let mut out = String::from_utf8_lossy(&head).into_owned();
-    out.push('\n');
-    // Skip any partial first line of the tail slice.
-    let tail_str = String::from_utf8_lossy(&tail);
-    let rest = tail_str.split_once('\n').map_or(tail_str.as_ref(), |(_, r)| r);
-    out.push_str(rest);
+    let tail_start = len.saturating_sub(tail_bytes).max(cut);
+    if tail_start < len {
+        f.seek(SeekFrom::Start(tail_start as u64)).ok()?;
+        let mut tail = Vec::with_capacity(len - tail_start);
+        f.read_to_end(&mut tail).ok()?;
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        let tail_str = String::from_utf8_lossy(&tail);
+        // Skip any partial first line when seeking into the middle of the file.
+        let rest = if tail_start > cut { tail_str.split_once('\n').map_or(tail_str.as_ref(), |(_, r)| r) } else { tail_str.as_ref() };
+        out.push_str(rest);
+    }
     Some(out)
 }
 
@@ -247,20 +297,22 @@ fn claude_home() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(home_dir()?.join(".claude")))
 }
 
-/// Scan recent standalone sessions across Claude Code, Codex, Copilot CLI and Gemini CLI.
+/// Scan recent standalone and IDE sessions across Claude Code, Codex, Copilot, Gemini, VS Code, and Antigravity.
 pub fn read_standalone(skip_sessions: &HashSet<String>) -> Vec<Agent> {
     let ts = now();
     let cutoff = ts - PANEL_RECENT;
     let pids = live_standalone_pids();
     let mut out = Vec::new();
-    out.extend(scan_claude(cutoff, ts, pids.claude, skip_sessions));
+    out.extend(scan_claude(cutoff, ts, &pids, skip_sessions));
     out.extend(scan_codex(cutoff, ts, pids.codex, skip_sessions));
     out.extend(scan_copilot(cutoff, ts, pids.copilot, skip_sessions));
     out.extend(scan_gemini(cutoff, ts, pids.gemini, skip_sessions));
+    out.extend(scan_vscode(cutoff, ts, pids.code, skip_sessions));
+    out.extend(scan_antigravity(cutoff, ts, &pids, skip_sessions));
     out
 }
 
-fn scan_claude(cutoff: i64, ts: i64, pid: u32, skip: &HashSet<String>) -> Vec<Agent> {
+fn scan_claude(cutoff: i64, ts: i64, pids: &LivePids, skip: &HashSet<String>) -> Vec<Agent> {
     let Some(root) = claude_home().map(|d| d.join("projects")) else { return vec![] };
     let Ok(projects) = std::fs::read_dir(root) else { return vec![] };
     let mut files: Vec<(i64, PathBuf)> = Vec::new();
@@ -292,7 +344,11 @@ fn scan_claude(cutoff: i64, ts: i64, pid: u32, skip: &HashSet<String>) -> Vec<Ag
                 return None;
             }
             let text = read_head_and_tail(&f, 8 << 10, 64 << 10)?;
-            agents::claude_session(&text, &fallback_id, "", m, ts, pid)
+            let mut a = agents::claude_session(&text, &fallback_id, "", m, ts, pids.claude)?;
+            if pids.claude_vscode {
+                a.source = Source::Standalone { tool: "VS Code".into(), pid: if pids.code != 0 { pids.code } else { pids.claude } };
+            }
+            Some(a)
         })
         .collect()
 }
@@ -385,6 +441,152 @@ fn scan_gemini(cutoff: i64, ts: i64, pid: u32, skip: &HashSet<String>) -> Vec<Ag
             }
             let text = read_head_and_tail(&f, 8 << 10, 96 << 10)?;
             agents::gemini_session(&text, &fallback_id, "", m, ts, pid)
+        })
+        .collect()
+}
+
+const VSCODE_CHAT_INDEX: &CStr = c"SELECT value FROM ItemTable WHERE key = 'chat.ChatSessionStore.index' LIMIT 1";
+const VSCODE_AGENT_HOST_CHATS: &CStr = c"SELECT owner_session_uri, provider_data FROM chats_v2 WHERE provider_data IS NOT NULL AND tombstoned = 0 ORDER BY rowid DESC LIMIT ?1";
+const VSCODE_CODEX_THREAD_ID: &CStr = c"SELECT value FROM session_metadata WHERE key = 'codex.threadId' LIMIT 1";
+const ANTIGRAVITY_SUMMARIES: &CStr = c"
+SELECT conversation_id, title, workspace_uris, status, last_modified_time, not_fully_idle, has_waiting_steps
+FROM conversation_summaries
+WHERE non_top_level = 0 AND parent_conversation_id = '' AND killed = 0
+ORDER BY last_modified_time DESC LIMIT ?1";
+
+fn appdata_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(PathBuf::from)
+}
+
+fn uri_uuid(uri: &str) -> &str {
+    match uri.split_once(":/") {
+        Some((_, rest)) => rest.trim_start_matches('/'),
+        None => uri,
+    }
+}
+
+/// Scan VS Code's Copilot Chat & Agent Host (Codex, Claude, Copilot CLI) sessions across Stable and Insiders.
+fn scan_vscode(cutoff: i64, ts: i64, code_pid: u32, skip: &HashSet<String>) -> Vec<Agent> {
+    let Some(appdata) = appdata_dir() else { return vec![] };
+    let mut out = Vec::new();
+    for dir_name in ["Code", "Code - Insiders"] {
+        let base = appdata.join(dir_name);
+        if !base.is_dir() {
+            continue;
+        }
+        // 1. Record main `session.db` mtime BEFORE opening any DB (opening WAL DBs can touch `-wal`).
+        let mut live_mtimes: HashMap<String, i64> = HashMap::new();
+        let mut recent_session_dbs: Vec<(i64, String, PathBuf)> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(base.join("agentSessionData")) {
+            for e in entries.flatten() {
+                let d = e.path();
+                let db = d.join("session.db");
+                let Some(m) = mtime_secs(&db) else { continue };
+                if m < cutoff {
+                    continue;
+                }
+                let Some(uuid) = d.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+                live_mtimes.insert(uuid.clone(), m);
+                recent_session_dbs.push((m, uuid, db));
+            }
+        }
+        recent_session_dbs.sort_by_key(|x| std::cmp::Reverse(x.0));
+        recent_session_dbs.truncate(16);
+
+        // 2. Build VS Code session UUID -> underlying SDK/Codex session UUID map for deduplication.
+        let mut id_aliases: HashMap<String, String> = HashMap::new();
+        let agent_host = base.join(r"User\globalStorage\agent-host.db");
+        if let Some(db) = Db::open(&agent_host) {
+            if let Some(rows) = db.rows(VSCODE_AGENT_HOST_CHATS, 200) {
+                for row in rows {
+                    if let [uri, pd] = row.as_slice() {
+                        let uuid = uri_uuid(uri);
+                        if let Some(sdk_id) = agents::vscode_provider_session_id(pd) {
+                            if !uuid.is_empty() && sdk_id != uuid {
+                                id_aliases.entry(uuid.to_string()).or_insert(sdk_id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (_, uuid, db_path) in recent_session_dbs {
+            if id_aliases.contains_key(&uuid) {
+                continue;
+            }
+            if let Some(db) = Db::open(&db_path) {
+                if let Some(rows) = db.rows(VSCODE_CODEX_THREAD_ID, 0) {
+                    if let Some(val) = rows.first().and_then(|r| r.first()) {
+                        let clean = val.trim().trim_matches('"');
+                        if !clean.is_empty() && clean != uuid {
+                            id_aliases.insert(uuid, clean.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Scan the most recently active workspace `state.vscdb` files (+ globalStorage for empty-window chats).
+        let mut vscdbs: Vec<(i64, PathBuf, PathBuf)> = Vec::new();
+        if let Ok(workspaces) = std::fs::read_dir(base.join(r"User\workspaceStorage")) {
+            for e in workspaces.flatten() {
+                let wdir = e.path();
+                let db = wdir.join("state.vscdb");
+                let Some(m) = mtime_secs(&db) else { continue };
+                if m >= cutoff {
+                    vscdbs.push((m, wdir, db));
+                }
+            }
+        }
+        vscdbs.sort_by_key(|x| std::cmp::Reverse(x.0));
+        vscdbs.truncate(8);
+        let global_db = base.join(r"User\globalStorage\state.vscdb");
+        if let Some(m) = mtime_secs(&global_db) {
+            if m >= cutoff {
+                vscdbs.push((m, base.join(r"User\globalStorage"), global_db));
+            }
+        }
+        for (_, wdir, db_path) in vscdbs {
+            let Some(db) = Db::open(&db_path) else { continue };
+            let Some(rows) = db.rows(VSCODE_CHAT_INDEX, 0) else { continue };
+            let Some(json) = rows.first().and_then(|r| r.first()) else { continue };
+            let project = std::fs::read_to_string(wdir.join("workspace.json")).map(|s| agents::vscode_workspace_project(&s)).unwrap_or_default();
+            for a in agents::vscode_chat_index(json, &project, ts, code_pid, &id_aliases, &live_mtimes) {
+                if !skip.contains(&a.id) {
+                    out.push(a);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Scan standalone / VS Code Antigravity conversations (`~/.gemini/antigravity/conversation_summaries.db`).
+fn scan_antigravity(cutoff: i64, ts: i64, pids: &LivePids, skip: &HashSet<String>) -> Vec<Agent> {
+    let Some(db_path) = home_dir().map(|d| d.join(r".gemini\antigravity\conversation_summaries.db")) else { return vec![] };
+    let db_mtime = mtime_secs(&db_path).max(mtime_secs(&db_path.with_extension("db-wal")));
+    if db_mtime.is_none_or(|m| m < cutoff) {
+        return vec![];
+    }
+    let Some(db) = Db::open(&db_path) else { return vec![] };
+    let Some(rows) = db.rows(ANTIGRAVITY_SUMMARIES, 8) else { return vec![] };
+    let (pid, tool) = if pids.antigravity_vscode != 0 { (if pids.code != 0 { pids.code } else { pids.antigravity_vscode }, "VS Code") } else { (pids.antigravity_app, "Antigravity") };
+    rows.into_iter()
+        .filter_map(|v| {
+            let [id, title, workspace_uris, status, modified, not_idle, waiting] = <[String; 7]>::try_from(v).ok()?;
+            if skip.contains(&id) {
+                return None;
+            }
+            let r = AntigravityRow {
+                id,
+                title,
+                workspace_uris,
+                status,
+                updated_at: agents::parse_timestamp(&modified),
+                not_fully_idle: not_idle == "1" || not_idle.eq_ignore_ascii_case("true"),
+                has_waiting_steps: waiting == "1" || waiting.eq_ignore_ascii_case("true"),
+            };
+            agents::antigravity_agent(&r, ts, pid, tool)
         })
         .collect()
 }
