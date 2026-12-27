@@ -235,6 +235,8 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    /// Saved placement of the T3 Code window while snapped into compact always-on-top mode.
+    t3_saved: Option<(isize, wins::SavedWin)>,
     quit: bool,
 }
 
@@ -333,6 +335,7 @@ impl App {
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            t3_saved: None,
             quit: false,
         };
         a.tidy();
@@ -1429,6 +1432,13 @@ impl App {
             owner.insert(w.hwnd, id);
         }
         let pairs: Vec<(isize, String)> = list.iter().map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
+        if let Some((h, _)) = self.t3_saved {
+            if !list.iter().any(|w| w.hwnd == h) || !wins::is_topmost(h) {
+                self.t3_saved = None;
+                st.t3_mini = false;
+                self.dirty |= topic::AGENTS;
+            }
+        }
         let pins = st.pins().to_vec();
         if st.cfg.bar.pins.is_none() && self.pins_were != pins {
             // The taskbar's pins arrive after the first look at the windows, and again with better ids. An arrangement
@@ -1834,6 +1844,60 @@ impl App {
             }
         }
     }
+    /// Locate an open top-level T3 Code desktop window, if one is running.
+    pub fn t3_window(&self) -> Option<isize> {
+        self.st
+            .wins
+            .iter()
+            .find(|w| {
+                let stem = std::path::Path::new(&w.exe).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+                stem.starts_with("t3 code") || stem == "t3"
+            })
+            .map(|w| w.hwnd)
+    }
+    /// Focus T3 Code if open, otherwise launch it via its protocol link.
+    pub fn open_t3(&mut self, at: crate::acts::At) {
+        if let Some(h) = self.t3_window() {
+            self.close(false);
+            wins::activate(h);
+        } else {
+            self.act(Act::Url("t3code://".into()), at);
+        }
+    }
+    /// Snap T3 Code into a compact always-on-top sidecar window, or restore its previous placement.
+    pub fn toggle_mini_t3(&mut self, monitor: isize) {
+        if let Some((h, saved)) = self.t3_saved.take() {
+            if wins::exists(h) {
+                wins::restore_win(h, &saved);
+            }
+            self.st.t3_mini = false;
+            self.dirty |= topic::AGENTS;
+            return;
+        }
+        let Some(h) = self.t3_window() else {
+            self.act(Act::Url("t3code://".into()), crate::acts::At { monitor, slot: Slot::Pop, from: rect(0.0, 0.0, 0.0, 0.0), x: 0.0, y: 0.0 });
+            return;
+        };
+        let Some(saved) = wins::placement(h) else { return };
+        let screen = self.screen(monitor).or_else(|| self.screens.first());
+        let Some(s) = screen else { return };
+        let w = 460.0f32.min(s.ctx.w * 0.44).max(360.0);
+        let max_h = (s.ctx.h - crate::layout::STRIP - 28.0).max(360.0);
+        let h_ui = 680.0f32.min(max_h);
+        let x_ui = (s.ctx.w - w - 14.0).max(14.0);
+        let y_ui = match self.st.cfg.bar.edge {
+            Edge::Bottom => (s.ctx.h - crate::layout::STRIP - 12.0 - h_ui).max(14.0),
+            Edge::Top => crate::layout::STRIP + 12.0,
+        };
+        let target = rect(s.m.x as f32 + x_ui * s.scale, s.m.y as f32 + y_ui * s.scale, w * s.scale, h_ui * s.scale);
+        self.close(false);
+        if wins::snap_mini(h, target, true) {
+            self.t3_saved = Some((h, saved));
+            self.st.t3_mini = true;
+            self.dirty |= topic::AGENTS;
+        }
+    }
+
     /// Pin a widget panel so it stays floating on top of other windows independently of transient popovers.
     pub fn pin_widget(&mut self, island: Island, monitor: isize) {
         if !crate::views::widgets::pinnable(island) || self.st.pinned.contains(&island) {
@@ -2331,6 +2395,9 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        if let Some((h, saved)) = self.t3_saved.take() {
+            wins::restore_win(h, &saved);
+        }
         self.screen_time();
         self.save();
         audio::stop_listening();

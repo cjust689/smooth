@@ -143,6 +143,8 @@ fn agent_sessions() {
                 agents::vscode_chat_index(t, "proj", 1798312510, 1, &empty_str, &empty_ts),
                 agents::vscode_provider_session_id(t),
                 agents::vscode_workspace_project(t),
+                agents::short_preview(t),
+                agents::request_preview(t),
                 agents::antigravity_agent(
                     &agents::AntigravityRow { id: "a".into(), title: t.into(), workspace_uris: t.into(), status: t.into(), updated_at: 100, not_fully_idle: false, has_waiting_steps: false },
                     110,

@@ -102,6 +102,10 @@ pub struct Row {
     pub queued: bool,
     /// What kind of answer it asks for.
     pub request: String,
+    /// Raw JSON of the pending runtime request, if any.
+    pub request_payload: String,
+    /// Latest assistant message snippet, if any.
+    pub preview: String,
     /// Work that goes on after the run, as JSON.
     pub background: String,
     /// Provider or driver slug, such as `claudeAgent`, `codex`, `antigravity`, `copilot`.
@@ -157,6 +161,8 @@ pub struct Agent {
     pub id: String,
     pub title: String,
     pub project: String,
+    /// Short 1-line preview of the pending question/approval or latest assistant reply.
+    pub detail: String,
     pub run: String,
     pub phase: Phase,
     pub service: Service,
@@ -239,6 +245,54 @@ fn phase(r: &Row) -> Phase {
     }
 }
 
+/// Condense markdown or prose into a clean single-line preview for compact rows.
+pub fn short_preview(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len().min(160));
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("```") {
+            continue;
+        }
+        let stripped = trimmed.trim_start_matches(['#', '>', '-', '*', ' ']).replace("**", "").replace('`', "");
+        let stripped = stripped.trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        if !cleaned.is_empty() {
+            cleaned.push(' ');
+        }
+        cleaned.push_str(stripped);
+        if cleaned.chars().count() >= 96 {
+            break;
+        }
+    }
+    let mut out = String::new();
+    for word in cleaned.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        if out.chars().count() >= 84 {
+            break;
+        }
+    }
+    if out.chars().count() > 84 {
+        out = out.chars().take(83).collect::<String>() + "…";
+    }
+    out
+}
+
+/// Extract a short summary of a pending T3 Code runtime request (question or approval command).
+pub fn request_preview(payload_json: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(payload_json) else { return String::new() };
+    for ptr in ["/question", "/questions/0/question", "/questions/0/header", "/prompt", "/command", "/description", "/reason", "/summary", "/title", "/toolName"] {
+        if let Some(s) = v.pointer(ptr).and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            return short_preview(s);
+        }
+    }
+    String::new()
+}
+
 /// The threads the user has started. When a helper of one of them waits, the thread does.
 pub fn agents(rows: &[Row]) -> Vec<Agent> {
     let mut out: Vec<Agent> = rows
@@ -246,10 +300,13 @@ pub fn agents(rows: &[Row]) -> Vec<Agent> {
         .filter(|r| r.parent.is_empty())
         .map(|r| {
             let service = Service::from_provider(&r.provider);
+            let req = request_preview(&r.request_payload);
+            let detail = if !req.is_empty() { req } else { short_preview(&r.preview) };
             Agent {
                 id: r.id.clone(),
                 title: r.title.trim().into(),
                 project: r.project.clone(),
+                detail,
                 run: r.run.clone(),
                 phase: phase(r),
                 service,
@@ -274,6 +331,10 @@ pub fn agents(rows: &[Row]) -> Vec<Agent> {
         }
         if let Some(a) = out.iter_mut().find(|a| a.id == top.id && a.phase == Phase::Working) {
             a.phase = asks;
+            let req = request_preview(&r.request_payload);
+            if !req.is_empty() {
+                a.detail = req;
+            }
         }
     }
     out
@@ -301,6 +362,9 @@ pub fn merge(t3: Vec<Agent>, standalone: Vec<Agent>, t3_sessions: &HashSet<Strin
             }
             if existing.project.is_empty() && !a.project.is_empty() {
                 existing.project = a.project;
+            }
+            if existing.detail.is_empty() && !a.detail.is_empty() {
+                existing.detail = a.detail;
             }
             let prefer_source = match (&existing.source, &a.source) {
                 (Source::Standalone { tool: et, pid: ep }, Source::Standalone { tool: nt, pid: np }) => (nt == "VS Code" && et != "VS Code") || (*ep == 0 && *np != 0),
@@ -553,7 +617,18 @@ pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: 
     if title.is_empty() {
         title = if project.is_empty() { tool.clone() } else { project.clone() };
     }
-    Some(Agent { id, title, project, run: String::new(), phase, service: Service::OpenAi, provider: Service::OpenAi.name().into(), source: Source::Standalone { tool, pid }, updated_at: updated })
+    Some(Agent {
+        id,
+        title,
+        project,
+        detail: String::new(),
+        run: String::new(),
+        phase,
+        service: Service::OpenAi,
+        provider: Service::OpenAi.name().into(),
+        source: Source::Standalone { tool, pid },
+        updated_at: updated,
+    })
 }
 
 /// Read live status from a standalone Claude Code session `.jsonl`.
@@ -633,6 +708,7 @@ pub fn claude_session(jsonl: &str, fallback_id: &str, fallback_project: &str, mt
         id,
         title,
         project,
+        detail: String::new(),
         run: String::new(),
         phase,
         service: Service::Claude,
@@ -732,6 +808,7 @@ pub fn copilot_session(events_jsonl: &str, workspace_yaml: &str, fallback_id: &s
         id,
         title,
         project,
+        detail: String::new(),
         run: String::new(),
         phase,
         service: Service::Copilot,
@@ -812,6 +889,7 @@ pub fn gemini_session(content: &str, fallback_id: &str, fallback_project: &str, 
         id,
         title,
         project,
+        detail: String::new(),
         run: String::new(),
         phase,
         service: Service::Gemini,
@@ -907,6 +985,7 @@ pub fn vscode_chat_index(
             id: canonical_id,
             title,
             project: project.to_string(),
+            detail: String::new(),
             run: String::new(),
             phase,
             service,
@@ -995,6 +1074,7 @@ pub fn antigravity_agent(r: &AntigravityRow, now: i64, pid: u32, tool: &str) -> 
         id: r.id.clone(),
         title,
         project,
+        detail: String::new(),
         run: String::new(),
         phase,
         service: Service::Gemini,
@@ -1140,6 +1220,20 @@ mod tests {
         let t3 = agents(&[Row { provider: "claudeAgent".into(), session_id: "cl-1".into(), ..row("t3-1", "running") }]);
         let merged = merge(t3, vec![cl, c], &HashSet::from(["cl-1".into()]));
         assert_eq!(merged.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["t3-1", "s2"]);
+    }
+    #[test]
+    fn extracts_previews_from_requests_and_markdown() {
+        assert_eq!(short_preview("## Done\n**Fixed** `bar.rs` layout cleanly.\n"), "Done Fixed bar.rs layout cleanly.");
+        assert_eq!(request_preview(r#"{"questions":[{"question":"Deploy to staging now?"}]}"#), "Deploy to staging now?");
+        assert_eq!(request_preview(r#"{"command":"cargo test --workspace"}"#), "cargo test --workspace");
+        let list = agents(&[Row {
+            provider: "claudeAgent".into(),
+            request: "user_input".into(),
+            request_payload: r#"{"question":"Keep the sidebar compact?"}"#.into(),
+            preview: "Earlier reply".into(),
+            ..row("q1", "running")
+        }]);
+        assert_eq!(list[0].detail, "Keep the sidebar compact?");
     }
     #[test]
     fn parses_iso_timestamps() {

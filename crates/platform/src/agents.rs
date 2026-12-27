@@ -40,6 +40,12 @@ SELECT t.thread_id, t.title,
   EXISTS (SELECT 1 FROM orchestration_v2_projection_runs q WHERE q.thread_id = t.thread_id AND q.status = 'queued'),
   (SELECT q.kind FROM orchestration_v2_projection_runtime_requests q
     WHERE q.thread_id = t.thread_id AND q.status = 'pending' ORDER BY q.created_at DESC LIMIT 1),
+  (SELECT q.payload_json FROM orchestration_v2_projection_runtime_requests q
+    WHERE q.thread_id = t.thread_id AND q.status = 'pending' ORDER BY q.created_at DESC LIMIT 1),
+  (SELECT SUBSTR(json_extract(m.payload_json, '$.text'), 1, 280) FROM orchestration_v2_projection_messages m
+    WHERE m.thread_id = t.thread_id AND m.role = 'assistant'
+      AND LENGTH(TRIM(COALESCE(json_extract(m.payload_json, '$.text'), ''))) > 0
+    ORDER BY m.created_at DESC LIMIT 1),
   (SELECT json_extract(p.payload_json, '$.pendingBackgroundTasks') FROM orchestration_v2_projection_provider_threads p
     WHERE p.provider_thread_id = t.active_provider_thread_id),
   COALESCE(r.provider, t.default_provider),
@@ -79,9 +85,9 @@ pub fn read(root: &Path) -> Option<Vec<Row>> {
     let drivers = provider_drivers(root);
     let rows = Db::open(&database(root))?.rows(THREADS, 2)?;
     let row = |v: Vec<String>| {
-        let [id, title, project, parent, run, status, queued, request, background, provider, updated, session_id] = <[String; 12]>::try_from(v).ok()?;
+        let [id, title, project, parent, run, status, queued, request, request_payload, preview, background, provider, updated, session_id] = <[String; 14]>::try_from(v).ok()?;
         let provider = drivers.get(&provider).cloned().unwrap_or(provider);
-        Some(Row { id, title, project, parent, run, status, queued: queued == "1", request, background, provider, updated_at: agents::parse_timestamp(&updated), session_id })
+        Some(Row { id, title, project, parent, run, status, queued: queued == "1", request, request_payload, preview, background, provider, updated_at: agents::parse_timestamp(&updated), session_id })
     };
     rows.into_iter().map(row).collect()
 }

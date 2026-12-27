@@ -217,9 +217,18 @@ impl App {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
+                if let Some(h) = self.t3_window() {
+                    wins::activate(h);
+                }
                 if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
                     self.act(Act::Url(link), at);
                 }
+            }
+            Act::OpenT3 => self.open_t3(at),
+            Act::ToggleMiniT3 => self.toggle_mini_t3(at.monitor),
+            Act::ToggleAgentsCompact => {
+                self.st.agents_compact ^= true;
+                self.dirty |= topic::AGENTS | topic::VIEW;
             }
             Act::FocusAgent { pid, tool } => {
                 let win = smooth_platform::agents::window_for_pid(pid, &self.st.wins).or_else(|| {

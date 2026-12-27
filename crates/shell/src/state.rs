@@ -200,6 +200,12 @@ pub enum Act {
     },
     /// Pin or unpin a widget panel so it stays floating on top of other windows.
     PinWidget(Island),
+    /// Focus or launch the T3 Code desktop window.
+    OpenT3,
+    /// Snap T3 Code into a compact always-on-top sidecar window, or restore it.
+    ToggleMiniT3,
+    /// Switch the Agents panel between compact active-only view and all services.
+    ToggleAgentsCompact,
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -443,6 +449,10 @@ pub struct State {
     pub autostart: bool,
     /// Widget panels currently pinned on top of other windows.
     pub pinned: HashSet<Island>,
+    /// Show only active/recent services in a slimmer Agents panel.
+    pub agents_compact: bool,
+    /// Whether T3 Code is currently snapped into compact always-on-top mode.
+    pub t3_mini: bool,
 }
 
 impl State {
@@ -524,6 +534,8 @@ impl State {
             claude_ready: false,
             autostart: false,
             pinned: HashSet::new(),
+            agents_compact: false,
+            t3_mini: false,
         }
     }
     pub fn today(&self) -> Date {
@@ -734,6 +746,7 @@ mod tests {
             id: "t1".into(),
             title: "Waiting".into(),
             project: "smooth".into(),
+            detail: String::new(),
             run: "1".into(),
             phase: Phase::Approval,
             service: smooth_core::agents::Service::Claude,

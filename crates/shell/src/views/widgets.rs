@@ -32,7 +32,12 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
-            Island::Agents => (416.0, (PAD * 2.0 + 34.0 + (agents_height(st) - 10.0).max(160.0)).min(max).min(620.0)),
+            Island::Agents => {
+                let w = if st.agents_compact { 368.0 } else { 416.0 };
+                let foot = if t3_available(st) { 44.0 } else { 0.0 };
+                let body = (agents_height(st) - 10.0).max(if st.agents_compact { 58.0 } else { 160.0 });
+                (w, (PAD * 2.0 + 34.0 + body + foot).min(max).min(640.0))
+            }
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
@@ -394,20 +399,53 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
 }
 
 const AGENT_ROW: f32 = 44.0;
+const AGENT_ROW_PREVIEW: f32 = 60.0;
 const AGENT_MAX_ROWS: usize = 4;
 
-fn service_card_height(rows: usize) -> f32 {
-    if rows == 0 {
+fn t3_available(st: &State) -> bool {
+    st.found.t3.is_some()
+        || st.t3_mini
+        || st.agents.as_ref().is_some_and(|v| v.iter().any(|a| a.is_t3()))
+        || st.wins.iter().any(|w| {
+            let stem = std::path::Path::new(&w.exe).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+            stem.starts_with("t3 code") || stem == "t3"
+        })
+}
+
+fn agent_row_height(a: &Agent) -> f32 {
+    if !a.detail.is_empty() && (a.phase.active() || matches!(a.phase, Phase::Done | Phase::Failed)) {
+        AGENT_ROW_PREVIEW
+    } else {
+        AGENT_ROW
+    }
+}
+
+fn service_card_height(items: &[&Agent]) -> f32 {
+    if items.is_empty() {
         48.0 + 10.0
     } else {
-        22.0 + HEAD + rows.min(AGENT_MAX_ROWS) as f32 * AGENT_ROW + 10.0
+        let rows: f32 = items.iter().take(AGENT_MAX_ROWS).map(|a| agent_row_height(a)).sum();
+        22.0 + HEAD + rows + 10.0
     }
+}
+
+fn visible_services(st: &State, now: i64) -> Vec<ServiceStatus> {
+    let all = st.agents.as_deref().unwrap_or(&[]);
+    let mut sum = agent_summary(all, now);
+    if st.agents_compact {
+        sum.retain(|s| s.phase != Phase::Idle || !visible_for(all, s, now).is_empty());
+    }
+    sum
 }
 
 fn agents_height(st: &State) -> f32 {
     let all = st.agents.as_deref().unwrap_or(&[]);
     let now = utc(st);
-    agent_summary(all, now).iter().map(|s| service_card_height(visible_for(all, s, now).len())).sum()
+    let list = visible_services(st, now);
+    if list.is_empty() {
+        return 58.0;
+    }
+    list.iter().map(|s| service_card_height(&visible_for(all, s, now))).sum()
 }
 
 fn agents_panel(ui: &mut Ui, mut a: Rect) {
@@ -423,12 +461,31 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
     } else {
         (tr("All quiet").to_string(), c.faint)
     };
+    let compact_btn = rect(a.right() - 90.0, a.y - 3.0, 30.0, 30.0);
     let gear = rect(a.right() - 58.0, a.y - 3.0, 30.0, 30.0);
     let w = ui.p.measure(tr("Agents"), 15.0, 600) + 9.0;
-    ui.text(&status_text, rect(a.x + w, a.y + 1.0, (a.w - w - 66.0).max(0.0), 24.0), 12.5, 400, status_col);
+    ui.text(&status_text, rect(a.x + w, a.y + 1.0, (a.w - w - 98.0).max(0.0), 24.0), 12.5, 400, status_col);
     title(ui, &mut a, Island::Agents, tr("Agents"), "");
+    let compact_label = if st.agents_compact { tr("Show all services") } else { tr("Compact view") };
+    if st.agents_compact {
+        ui.p.fill(compact_btn, compact_btn.h / 2.0, c.accent.alpha(0.18));
+        ui.p.icon(g::EXPAND, compact_btn, 14.0, c.accent);
+    } else {
+        ui.p.icon(g::COMPACT, compact_btn, 14.0, c.dim);
+    }
+    let cs = ui.spot(compact_btn, compact_label, compact_btn.h / 2.0, Act::ToggleAgentsCompact);
+    cs.role = Role::Toggle(st.agents_compact);
+    cs.tip = Some(compact_label.into());
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)));
     a.cut_top(4.0);
+    if t3_available(st) {
+        let foot = a.cut_bottom(34.0);
+        a.cut_bottom(10.0);
+        let cols = foot.columns(2, 8.0);
+        ui.button(cols[0], Some(g::WINDOW), tr("Open T3 Code"), Kind::Normal, Act::OpenT3);
+        let (mini_glyph, mini_label, mini_kind) = if st.t3_mini { (g::UNPIN, tr("Restore T3"), Kind::Primary) } else { (g::PIN, tr("Compact T3"), Kind::Normal) };
+        ui.button(cols[1], Some(mini_glyph), mini_label, mini_kind, Act::ToggleMiniT3);
+    }
     ui.out.body = Some((a, agents_height(st)));
 }
 
@@ -457,7 +514,9 @@ fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: 
     let name = if s.label == "Other" { tr("Other") } else { s.label.as_str() };
     ui.text(name, h, 14.0, 600, if items.is_empty() && s.phase == Phase::Idle { c.dim } else { c.text });
     for a in items.iter().take(AGENT_MAX_ROWS) {
-        let row = q.cut_top(AGENT_ROW).inset(0.0, 2.0);
+        let rh = agent_row_height(a);
+        let has_detail = rh > AGENT_ROW;
+        let row = q.cut_top(rh).inset(0.0, 2.0);
         let act = match &a.source {
             Source::T3Code => Act::Agent(a.id.clone()),
             Source::Standalone { tool, pid } => Act::FocusAgent { pid: *pid, tool: tool.clone() },
@@ -484,7 +543,13 @@ fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: 
         } else {
             c.dim
         };
-        ui.text(&sub, inner, 11.5, 400, sub_col);
+        if has_detail {
+            ui.text(&sub, inner.cut_top(16.0), 11.5, 400, sub_col);
+            let detail_col = if a.phase.waits() { c.text } else { c.faint };
+            ui.text(&a.detail, inner, 11.5, 400, detail_col);
+        } else {
+            ui.text(&sub, inner, 11.5, 400, sub_col);
+        }
     }
 }
 
@@ -662,9 +727,16 @@ pub fn body(ui: &mut Ui, w: &What) {
     if *w == What::Widget(Island::Agents) {
         let all = st.agents.as_deref().unwrap_or(&[]);
         let now = utc(st);
-        for s in agent_summary(all, now) {
+        let list = visible_services(st, now);
+        if list.is_empty() {
+            let r = a.cut_top(48.0);
+            ui.card(r);
+            ui.center(tr("All quiet"), r, 13.0, 400, ui.c.faint);
+            return;
+        }
+        for s in list {
             let items = visible_for(all, &s, now);
-            let r = a.cut_top(service_card_height(items.len()));
+            let r = a.cut_top(service_card_height(&items));
             service_card(ui, rect(r.x, r.y, r.w, r.h - 10.0), &s, &items, now);
         }
         return;
@@ -761,6 +833,7 @@ mod tests {
             id: "a1".into(),
             title: "Build widget".into(),
             project: "smooth".into(),
+            detail: String::new(),
             run: "1".into(),
             phase: Phase::Working,
             service: smooth_core::agents::Service::Claude,

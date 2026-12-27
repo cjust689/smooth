@@ -189,6 +189,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Quick(Quick::Tray),
             }
         }
+        "compact-agents" => {
+            st.pinned.insert(Island::Agents);
+            st.agents_compact = true;
+            st.t3_mini = true;
+            What::Widget(Island::Agents)
+        }
         "agents-bar" | "agents-dots" => {
             st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::Agents];
             st.cfg.bar.agents = if name == "agents-dots" { AgentsShows::Dots } else { AgentsShows::Names };
@@ -402,7 +408,18 @@ fn new_version(newer: bool) -> Update {
 }
 
 fn agent(title: &str, phase: Phase) -> Agent {
-    Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase, service: Service::Claude, provider: "Claude".into(), source: Source::T3Code, updated_at: 0 }
+    Agent {
+        id: title.into(),
+        title: title.into(),
+        project: "Notes".into(),
+        detail: String::new(),
+        run: String::new(),
+        phase,
+        service: Service::Claude,
+        provider: "Claude".into(),
+        source: Source::T3Code,
+        updated_at: 0,
+    }
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
@@ -682,6 +699,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             id: "t3-claude-1".into(),
             title: "Dark theme for the settings".into(),
             project: "smooth".into(),
+            detail: "Run cargo test --workspace before committing?".into(),
             run: "1".into(),
             phase: Phase::Approval,
             service: Service::Claude,
@@ -693,6 +711,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             id: "t3-claude-2".into(),
             title: "Audit bar layout overflow".into(),
             project: "smooth".into(),
+            detail: "Checking wide German and Russian header strings…".into(),
             run: "2".into(),
             phase: Phase::Working,
             service: Service::Claude,
@@ -704,17 +723,19 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             id: "cli-codex-1".into(),
             title: "Fix SQLite WAL timestamp check".into(),
             project: "t3code".into(),
+            detail: String::new(),
             run: String::new(),
             phase: Phase::Working,
             service: Service::OpenAi,
             provider: "OpenAI".into(),
-            source: Source::Standalone { tool: "Codex".into(), pid: 0 },
+            source: Source::Standalone { tool: "VS Code".into(), pid: 0 },
             updated_at: utc - 8,
         },
         Agent {
             id: "t3-copilot-1".into(),
             title: "Add unit tests for provider map".into(),
             project: "smooth".into(),
+            detail: "All 142 core unit tests pass with zero warnings.".into(),
             run: "3".into(),
             phase: Phase::Done,
             service: Service::Copilot,
