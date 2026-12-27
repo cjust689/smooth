@@ -215,6 +215,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         _ => match name.split_once('-') {
             Some(("settings", p)) => What::Settings(page(p)?),
             Some(("widget", i)) => What::Widget(island(i)?),
+            Some(("pinned", i)) => {
+                let i = island(i)?;
+                st.pinned.insert(i);
+                What::Widget(i)
+            }
             Some(("pill", mode)) => {
                 if mode != "music" {
                     st.track = None;
