@@ -9,6 +9,7 @@ use smooth_core::config::{AgentsShows, Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
+use smooth_core::steam::{bar_summary as steam_summary, Persona};
 use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
@@ -112,6 +113,24 @@ fn detail(st: &State, i: Island) -> String {
             }
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Steam => {
+            let s = steam_summary(&st.steam, &st.cfg.steam.pinned_chats);
+            if st.steam.has_api_presence {
+                if s.in_game > 0 {
+                    format!("{} · {}", tr("{} online").replace("{}", &s.online.to_string()), tr("{} in game").replace("{}", &s.in_game.to_string()))
+                } else if s.online > 0 {
+                    tr("{} online").replace("{}", &s.online.to_string())
+                } else {
+                    tr("No friends online").to_string()
+                }
+            } else if s.open_tabs > 0 {
+                plural(s.open_tabs as u64, "open chat", "open chats")
+            } else if s.pinned_total > 0 {
+                plural(s.pinned_total as u64, "pinned chat", "pinned chats")
+            } else {
+                "Steam".to_string()
+            }
+        }
         _ => String::new(),
     }
 }
@@ -148,6 +167,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Ai => w("AI limits"),
         Island::Agents => w("Agents"),
         Island::Github => w("GitHub"),
+        Island::Steam => Some(("Steam".into(), Act::Toggle(What::Widget(i)))),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
@@ -472,6 +492,36 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let level = st.github.iter().find(|d| d.0 == day.add(-i)).map_or(0, |d| d.1);
                 f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 3.0, level_color(&c, level)));
                 f.gap(if i > 0 { 3.0 } else { 0.0 });
+            }
+        }
+        Island::Steam => {
+            let s = steam_summary(&st.steam, &st.cfg.steam.pinned_chats);
+            let dot_col = if s.in_game > 0 {
+                c.good
+            } else if s.online > 0 || s.open_tabs > 0 {
+                c.accent
+            } else if st.steam.my_status == Persona::Away {
+                c.warn
+            } else {
+                c.faint
+            };
+            let icon_col = if s.in_game > 0 || s.online > 0 || s.open_tabs > 0 { c.text } else { c.dim };
+            f.icon(g::GAME, 15.0, icon_col);
+            f.gap(7.0);
+            f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.6, dot_col));
+            f.gap(6.0);
+            if st.steam.has_api_presence {
+                f.text(&s.online.to_string(), 13.0, 600, if s.online > 0 { c.text } else { c.dim });
+                if s.in_game > 0 {
+                    f.gap(5.0);
+                    f.text(&tr("{} in game").replace("{}", &s.in_game.to_string()), 12.0, 400, c.good);
+                }
+            } else if s.open_tabs > 0 {
+                f.text(&plural(s.open_tabs as u64, "open chat", "open chats"), 12.5, 600, c.text);
+            } else if s.pinned_total > 0 {
+                f.text(&s.pinned_total.to_string(), 13.0, 600, c.text);
+            } else {
+                f.text("Steam", 12.5, 400, c.dim);
             }
         }
         Island::ScreenTime => {

@@ -74,6 +74,8 @@ pub mod g {
     pub const HOME: char = '\u{E80F}';
     pub const HIDE: char = '\u{ED1A}';
     pub const WINDOW: char = '\u{E8A7}';
+    pub const GAME: char = '\u{E7FC}';
+    pub const CHAT: char = '\u{E8BD}';
     pub const COMPACT: char = '\u{E73F}';
     pub const EXPAND: char = '\u{E740}';
     pub const FOCUS: char = '\u{F272}';
@@ -323,7 +325,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         let empty = Default::default();
         let t = self.st.drafts.get(&f).unwrap_or(&empty);
         let on = self.st.field == Some(f);
-        let secret = f == Field::WifiPassword;
+        let secret = matches!(f, Field::WifiPassword | Field::SteamKey);
         let mask = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
         let shown = mask(if on { t.display_text() } else { t.text.clone() });
         if shown.is_empty() {

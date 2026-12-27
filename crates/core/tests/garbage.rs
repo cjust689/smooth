@@ -68,6 +68,26 @@ fn network_answers() {
     );
     feed(&[r#"<td data-date="2026-12-24" id="c-1" data-level="2"></td><tool-tip for="c-1">13 contributions on December 24th.</tool-tip>"#], |t| drop(feeds::contributions(t)));
     feed(&["\"libraryfolders\"\n{\n \"0\"\n {\n  \"path\"\t\t\"C:\\\\Games\"\n }\n}"], |t| assert!(feeds::vdf(t, "path").len() < 100));
+    feed(
+        &[
+            "\"users\"\n{\n \"76561197960389184\"\n {\n  \"PersonaName\"\t\"PlayerOne\"\n  \"MostRecent\"\t\"1\"\n }\n}",
+            "\"UserLocalConfigStore\"\n{\n \"friends\"\n {\n  \"200001\"\n  {\n   \"name\"\t\"Sam \\\"Ace\\\" Lin\"\n  }\n }\n \"WebStorage\"\n {\n  \"ChatStorePopupState_123456\"\t\"{\\\"defaultTabs\\\":{\\\"tabs\\\":[\\\"f200001\\\"]}}\"\n }\n}",
+        ],
+        |t| {
+            let _ = steam::parse_login_users(t);
+            let _ = steam::parse_local_config(t, 123_456);
+        },
+    );
+    feed(
+        &[
+            r#"{"friendslist":{"friends":[{"steamid":"76561197960265729"}]}}"#,
+            r#"{"response":{"players":[{"steamid":"76561197960265729","personaname":"Alex","personastate":1,"gameextrainfo":"CS2"}]}}"#,
+        ],
+        |t| {
+            let _ = steam::parse_friend_list_json(t);
+            let _ = steam::parse_player_summaries_json(t);
+        },
+    );
 }
 
 #[test]

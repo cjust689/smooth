@@ -44,6 +44,7 @@ pub mod topic {
     pub const PLAYERS: u32 = 1 << 24;
     pub const AGENTS: u32 = 1 << 25;
     pub const PIN: u32 = 1 << 26;
+    pub const STEAM: u32 = 1 << 27;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -88,6 +89,8 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(I::Agents) => AGENTS | ICONS | CLOCK | PIN,
         What::Island(I::Github) => GITHUB,
         What::Widget(I::Github) => GITHUB | PIN,
+        What::Island(I::Steam) => STEAM | ICONS,
+        What::Widget(I::Steam) => STEAM | ICONS | EDIT | VIEW | PIN,
         What::Island(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW | PIN,
         What::Island(I::Wallpaper) => WALL | ICONS,

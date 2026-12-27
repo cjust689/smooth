@@ -6,6 +6,7 @@ use smooth_core::agents::{summary as agent_summary, visible_for, Agent, Phase, S
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{Date, DAY};
 use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
+use smooth_core::steam::{bar_summary as steam_summary, sorted_chats, Friend, MyStatus, Persona};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
@@ -39,6 +40,12 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
                 (w, (PAD * 2.0 + 34.0 + body + foot).min(max).min(640.0))
             }
             Island::Github => (400.0, 260.0),
+            Island::Steam => {
+                let err = if st.steam.api_error.is_some() { 38.0 } else { 0.0 };
+                let chrome = PAD * 2.0 + 30.0 + 42.0 + 40.0 + err + 44.0;
+                let body = if !st.steam.installed { 190.0 } else { steam_body_height(st).max(96.0) };
+                (396.0, (chrome + body).min(max).min(620.0))
+            }
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
@@ -174,6 +181,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Ai => limits(ui, a),
         Island::Agents => agents_panel(ui, a),
         Island::Github => github(ui, a),
+        Island::Steam => steam_panel(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
             title(ui, &mut a, i, tr("Wallpaper"), "");
@@ -590,6 +598,220 @@ fn streak(st: &State, today: Date) -> u64 {
     (start..400i64).take_while(|i| n(today.add(-i)) > 0).count() as u64
 }
 
+const STEAM_SEC: f32 = 24.0;
+const STEAM_ROW: f32 = 46.0;
+const STEAM_CARD_PAD: f32 = 12.0;
+
+fn steam_section_height(n: usize) -> f32 {
+    if n == 0 {
+        0.0
+    } else {
+        STEAM_SEC + STEAM_CARD_PAD + n as f32 * STEAM_ROW + 10.0
+    }
+}
+
+fn steam_body_height(st: &State) -> f32 {
+    let g = sorted_chats(&st.steam, &st.cfg.steam.pinned_chats, st.draft(Field::SteamFilter), st.steam_compact);
+    let h = steam_section_height(g.pinned.len()) + steam_section_height(g.open.len()) + steam_section_height(g.rest.len());
+    if h == 0.0 {
+        120.0
+    } else {
+        h - 4.0
+    }
+}
+
+fn persona_color(c: &smooth_core::color::Palette, p: Persona) -> smooth_core::color::Color {
+    match p {
+        Persona::InGame => c.good,
+        Persona::Online | Persona::LookingToPlay | Persona::LookingToTrade => c.accent,
+        Persona::Away | Persona::Snooze | Persona::Busy => c.warn,
+        Persona::Invisible | Persona::Offline | Persona::Unknown => c.faint,
+    }
+}
+
+fn persona_text(f: &Friend) -> String {
+    match f.persona {
+        Persona::InGame if !f.game.is_empty() => tr("Playing {}").replace("{}", &f.game),
+        Persona::InGame => tr("In game").into(),
+        Persona::Online => tr("Online").into(),
+        Persona::LookingToPlay => tr("Looking to play").into(),
+        Persona::LookingToTrade => tr("Looking to trade").into(),
+        Persona::Busy => tr("Busy").into(),
+        Persona::Away => tr("Away").into(),
+        Persona::Snooze => tr("Snooze").into(),
+        Persona::Invisible => tr("Invisible").into(),
+        Persona::Offline => tr("Offline").into(),
+        Persona::Unknown => {
+            if f.open_tab {
+                tr("Open chat").into()
+            } else if !f.nickname.is_empty() && !f.name.is_empty() && f.nickname != f.name {
+                f.name.clone()
+            } else {
+                tr("Steam friend").into()
+            }
+        }
+    }
+}
+
+fn steam_panel(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let sum = steam_summary(&st.steam, &st.cfg.steam.pinned_chats);
+    let (sub_text, sub_col) = if !st.steam.installed {
+        (String::new(), c.faint)
+    } else if st.steam.has_api_presence {
+        if sum.in_game > 0 {
+            (format!("{} · {}", tr("{} online").replace("{}", &sum.online.to_string()), tr("{} in game").replace("{}", &sum.in_game.to_string())), c.good)
+        } else if sum.online > 0 {
+            (tr("{} online").replace("{}", &sum.online.to_string()), c.accent)
+        } else {
+            (tr("No friends online").into(), c.faint)
+        }
+    } else if sum.pinned_total > 0 {
+        (plural(sum.pinned_total as u64, "pinned chat", "pinned chats"), c.accent)
+    } else if sum.open_tabs > 0 {
+        (plural(sum.open_tabs as u64, "open chat", "open chats"), c.accent)
+    } else {
+        (plural(st.steam.friends.len() as u64, "friend", "friends"), c.faint)
+    };
+
+    let compact_btn = rect(a.right() - 122.0, a.y - 3.0, 30.0, 30.0);
+    let refresh_btn = rect(a.right() - 90.0, a.y - 3.0, 30.0, 30.0);
+    let gear_btn = rect(a.right() - 58.0, a.y - 3.0, 30.0, 30.0);
+    let pin_btn = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
+    let mut h = a.cut_top(24.0);
+    a.cut_top(6.0);
+    h.cut_right(126.0);
+    let tw = ui.p.measure("Steam", 15.0, 600) + 9.0;
+    ui.text("Steam", h.cut_left(tw), 15.0, 600, c.text);
+    if !sub_text.is_empty() {
+        ui.text(&sub_text, rect(h.x, h.y + 1.0, h.w, h.h), 12.5, 400, sub_col);
+    }
+
+    let compact_label = if st.steam_compact { tr("Show all friends") } else { tr("Compact view") };
+    if st.steam_compact {
+        ui.p.fill(compact_btn, compact_btn.h / 2.0, c.accent.alpha(0.18));
+        ui.p.icon(g::EXPAND, compact_btn, 14.0, c.accent);
+    } else {
+        ui.p.icon(g::COMPACT, compact_btn, 14.0, c.dim);
+    }
+    let cs = ui.spot(compact_btn, compact_label, compact_btn.h / 2.0, Act::ToggleSteamCompact);
+    cs.role = Role::Toggle(st.steam_compact);
+    cs.tip = Some(compact_label.into());
+    ui.icon_button(refresh_btn, g::REFRESH, tr("Refresh"), Act::RefreshSteam);
+    ui.icon_button(gear_btn, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Feeds)));
+    pin_button(ui, pin_btn, Island::Steam);
+
+    if !st.steam.installed {
+        let foot = a.cut_bottom(34.0);
+        ui.empty(a, g::GAME, tr("Steam not found"), tr("Install Steam or sign in to see your friends"));
+        ui.button(foot, Some(g::CHAT), tr("Open Friends"), Kind::Normal, Act::SteamFriends);
+        return;
+    }
+
+    let search = a.cut_top(34.0);
+    a.cut_top(8.0);
+    ui.field(search, Field::SteamFilter, tr("Search friends"), Some(g::SEARCH), 13.0);
+
+    // Quick status switcher row (Online / Away / Invisible).
+    let status_row = a.cut_top(30.0);
+    a.cut_top(10.0);
+    let statuses = [(MyStatus::Online, tr("Online"), c.good), (MyStatus::Away, tr("Away"), c.warn), (MyStatus::Invisible, tr("Invisible"), c.faint)];
+    for (r, (ms, label, col)) in status_row.columns(3, 6.0).into_iter().zip(statuses) {
+        let on = match ms {
+            MyStatus::Online => matches!(st.steam.my_status, Persona::Online | Persona::InGame | Persona::LookingToPlay | Persona::LookingToTrade),
+            MyStatus::Away => matches!(st.steam.my_status, Persona::Away | Persona::Snooze | Persona::Busy),
+            MyStatus::Invisible => matches!(st.steam.my_status, Persona::Invisible | Persona::Offline),
+        };
+        ui.p.fill(r, 10.0, if on { col.alpha(0.18) } else { c.card });
+        if on {
+            ui.p.stroke(r, 10.0, 1.0, col.alpha(0.45));
+        }
+        let mut q = r.inset(10.0, 0.0);
+        let dot = q.cut_left(10.0);
+        ui.p.circle(dot.cx(), dot.cy(), 3.6, col);
+        q.cut_left(5.0);
+        ui.text(label, q, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        ui.spot(r, label, 10.0, Act::SteamStatus(ms)).role = Role::Radio(on);
+    }
+
+    if let Some(err) = &st.steam.api_error {
+        let r = a.cut_top(30.0);
+        a.cut_top(8.0);
+        ui.p.fill(r, 10.0, c.warn.alpha(0.14));
+        ui.text(err, r.inset(10.0, 0.0), 12.0, 400, c.warn);
+    }
+
+    let foot = a.cut_bottom(34.0);
+    a.cut_bottom(10.0);
+    let cols = foot.columns(2, 8.0);
+    ui.button(cols[0], Some(g::CHAT), tr("Open Friends"), Kind::Normal, Act::SteamFriends);
+    let (mini_glyph, mini_label, mini_kind) = if st.steam_mini { (g::UNPIN, tr("Restore Chat"), Kind::Primary) } else { (g::PIN, tr("Compact Chat"), Kind::Normal) };
+    ui.button(cols[1], Some(mini_glyph), mini_label, mini_kind, Act::ToggleMiniSteam);
+
+    ui.out.body = Some((a, steam_body_height(st)));
+}
+
+fn steam_section(ui: &mut Ui, a: &mut Rect, heading: &str, items: &[&Friend], pinned: bool) {
+    if items.is_empty() {
+        return;
+    }
+    let c = ui.c;
+    ui.text(heading, a.cut_top(STEAM_SEC).inset(4.0, 0.0), 12.0, 600, c.dim);
+    let card_h = STEAM_CARD_PAD + items.len() as f32 * STEAM_ROW;
+    let card = a.cut_top(card_h);
+    a.cut_top(10.0);
+    ui.card(card);
+    let mut inner = card.inset(6.0, STEAM_CARD_PAD / 2.0);
+    for f in items {
+        let mut row = inner.cut_top(STEAM_ROW);
+        let pin_slot = row.cut_right(34.0).center(28.0, 28.0);
+        let pin_label = if pinned { tr("Unpin") } else { tr("Pin chat") };
+        let pin_glyph = if pinned { g::UNPIN } else { g::PIN };
+        ui.p.icon(pin_glyph, pin_slot, 13.0, if pinned { c.accent } else { c.faint });
+        let ps = ui.spot(pin_slot, &format!("{pin_label}: {}", f.display_name()), pin_slot.h / 2.0, Act::SteamPin(f.steam_id));
+        ps.role = Role::Toggle(pinned);
+        ps.tip = Some(pin_label.into());
+
+        let name = f.display_name();
+        let sub = persona_text(f);
+        ui.spot(row, &format!("{name}: {sub}"), 10.0, Act::SteamChat(f.steam_id));
+        let mut q = row.inset(6.0, 5.0);
+        let av = q.cut_left(30.0).center(28.0, 28.0);
+        if !f.avatar_path.is_empty() {
+            let key = format!("{}{}", crate::icons::FACE, f.avatar_path);
+            match ui.st.icon(&key) {
+                Some(b) => ui.p.image(&b, av, 14.0, 1.0),
+                None => letter(ui.p, &c, name, av),
+            }
+        } else {
+            letter(ui.p, &c, name, av);
+        }
+        let col = persona_color(&c, f.persona);
+        ui.p.circle(av.right() - 2.0, av.bottom() - 2.0, 5.2, c.card);
+        ui.p.circle(av.right() - 2.0, av.bottom() - 2.0, 3.6, col);
+        q.cut_left(10.0);
+
+        let mut top = q.cut_top(19.0);
+        if f.open_tab && pinned {
+            let tag = tr("Open chat");
+            let tw = ui.p.measure(tag, 10.5, 600) + 12.0;
+            let pill = top.cut_right(tw).center(tw, 17.0);
+            ui.p.fill(pill, 8.5, c.accent.alpha(0.18));
+            ui.center(tag, pill, 10.5, 600, c.accent);
+            top.cut_right(4.0);
+        }
+        ui.text(name, top, 13.0, if f.persona.is_online() || f.open_tab { 600 } else { 400 }, c.text);
+        let sub_col = match f.persona {
+            Persona::InGame => c.good,
+            Persona::Online | Persona::LookingToPlay | Persona::LookingToTrade => c.accent,
+            Persona::Away | Persona::Snooze | Persona::Busy => c.warn,
+            _ if f.open_tab => c.dim,
+            _ => c.faint,
+        };
+        ui.text(&sub, q, 11.5, 400, sub_col);
+    }
+}
+
 fn screen(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let today = st.today();
@@ -741,6 +963,24 @@ pub fn body(ui: &mut Ui, w: &What) {
         }
         return;
     }
+    if *w == What::Widget(Island::Steam) {
+        let filter = st.draft(Field::SteamFilter);
+        let g = sorted_chats(&st.steam, &st.cfg.steam.pinned_chats, filter, st.steam_compact);
+        if g.pinned.is_empty() && g.open.is_empty() && g.rest.is_empty() {
+            if !filter.trim().is_empty() {
+                ui.empty(a, g::SEARCH, tr("Nothing found"), filter);
+            } else if st.steam_compact && st.steam.has_api_presence {
+                ui.empty(a, g::GAME, tr("No friends online"), tr("Switch off compact view to see offline friends"));
+            } else {
+                ui.empty(a, g::GAME, tr("No friends yet"), tr("Open Steam Friends to start a chat"));
+            }
+            return;
+        }
+        steam_section(ui, &mut a, tr("Pinned chats"), &g.pinned, true);
+        steam_section(ui, &mut a, tr("Open chats"), &g.open, false);
+        steam_section(ui, &mut a, tr("Friends"), &g.rest, false);
+        return;
+    }
     if *w != What::Widget(Island::Wallpaper) {
         return;
     }
@@ -844,5 +1084,18 @@ mod tests {
         let busy = size(&st, ctx, &What::Widget(Island::Agents)).1;
         assert!(busy > idle);
         assert!(busy <= 620.0);
+    }
+
+    #[test]
+    fn steam_panel_grows_with_friends_and_caps_height() {
+        let mut st = example();
+        st.steam.installed = true;
+        st.steam.friends =
+            (1..=20).map(|i| Friend { steam_id: smooth_core::steam::account_to_steam64(i), account_id: i, name: format!("Friend {i}"), persona: Persona::Online, ..Default::default() }).collect();
+        let ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1 };
+        let (w, h) = size(&st, ctx, &What::Widget(Island::Steam));
+        assert_eq!(w, 396.0);
+        assert!(h <= 620.0);
+        assert!(h >= 300.0);
     }
 }

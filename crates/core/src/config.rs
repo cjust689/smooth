@@ -106,6 +106,7 @@ pub enum Island {
     Ai,
     Agents,
     Github,
+    Steam,
     ScreenTime,
     Wallpaper,
     Tray,
@@ -124,6 +125,7 @@ impl Island {
         Island::Ai,
         Island::Agents,
         Island::Github,
+        Island::Steam,
         Island::ScreenTime,
         Island::Wallpaper,
         Island::Tray,
@@ -148,6 +150,7 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub steam: SteamCfg,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -311,6 +314,25 @@ pub struct Ai {
     pub accounts: BTreeMap<String, Seat>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SteamCfg {
+    /// Optional Steam Web API key for live online/in-game status.
+    pub api_key: String,
+    /// Pinned Steam friend chats (SteamID64) in display order.
+    pub pinned_chats: Vec<u64>,
+}
+
+impl SteamCfg {
+    pub fn toggle_pin(&mut self, steam_id: u64) {
+        if self.pinned_chats.contains(&steam_id) {
+            self.pinned_chats.retain(|&id| id != steam_id);
+        } else {
+            self.pinned_chats.push(steam_id);
+        }
+    }
+}
+
 impl Default for General {
     fn default() -> Self {
         Self {
@@ -446,6 +468,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            steam: section(&t, "steam"),
         };
         c.repair();
         c
@@ -457,6 +480,10 @@ impl Config {
     /// Does anything show or announce agents? If not, nothing watches them.
     pub fn reads_agents(&self) -> bool {
         self.alerts.agents != Agents::Off || self.bar.order.contains(&Island::Agents)
+    }
+    /// Does anything need Steam friends or presence? If not, nothing is polled.
+    pub fn reads_steam(&self) -> bool {
+        self.bar.order.contains(&Island::Steam)
     }
     pub fn repair(&mut self) {
         // A language this version does not have, from a newer one or a typo, follows the system.
