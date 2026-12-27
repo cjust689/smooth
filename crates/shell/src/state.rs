@@ -193,6 +193,11 @@ pub enum Act {
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
+    /// Focus the window running a standalone coding agent.
+    FocusAgent {
+        pid: u32,
+        tool: String,
+    },
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -624,7 +629,10 @@ impl State {
     }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {
-        let all = || self.agents.iter().flatten();
+        if self.cfg.alerts.agents == Agents::Off {
+            return vec![];
+        }
+        let all = || self.agents.iter().flatten().filter(|a| a.is_t3());
         let waiting: Vec<_> = all().filter(|a| a.phase.waits()).collect();
         if waiting.is_empty() && self.cfg.alerts.agents == Agents::All {
             all().filter(|a| a.phase == Phase::Working).collect()
@@ -634,7 +642,8 @@ impl State {
     }
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {
-        t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
+        t.windows.iter().any(|w| self.attention.contains(w))
+            || !t.windows.is_empty() && self.cfg.alerts.agents != Agents::Off && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.is_t3() && a.phase.waits())
     }
     /// The first event starting within the hour, own ones included.
     fn next_event(&self) -> Option<(i64, &str)> {
@@ -712,5 +721,23 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    #[test]
+    fn pill_stays_quiet_for_agents_when_alerts_are_off() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.agents = Some(vec![Agent {
+            id: "t1".into(),
+            title: "Waiting".into(),
+            project: "smooth".into(),
+            run: "1".into(),
+            phase: Phase::Approval,
+            service: smooth_core::agents::Service::Claude,
+            provider: "Claude".into(),
+            source: smooth_core::agents::Source::T3Code,
+            updated_at: 0,
+        }]);
+        assert!(st.busy_agents().is_empty());
+        st.cfg.alerts.agents = Agents::Needed;
+        assert_eq!(st.busy_agents().len(), 1);
     }
 }

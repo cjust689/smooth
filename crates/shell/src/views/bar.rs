@@ -3,9 +3,9 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
-use smooth_core::agents::Phase;
+use smooth_core::agents::{summary as agent_summary, Phase, ServiceStatus};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
+use smooth_core::config::{AgentsShows, Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -78,6 +78,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
+            Island::Agents if st.cfg.bar.agents == AgentsShows::Dots => Some(s.detail.clone()),
             Island::ShowDesktop => Some(s.label.clone()),
             _ => None,
         };
@@ -100,6 +101,15 @@ fn detail(st: &State, i: Island) -> String {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
+        }
+        Island::Agents => {
+            let all = agent_summary(st.agents.as_deref().unwrap_or(&[]), utc(st));
+            let busy: Vec<_> = all.iter().filter(|s| s.phase != Phase::Idle).map(|s| format!("{}: {}", if s.label == "Other" { tr("Other") } else { s.label.as_str() }, service_state(s))).collect();
+            if busy.is_empty() {
+                tr("All quiet").to_string()
+            } else {
+                busy.join(" · ")
+            }
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         _ => String::new(),
@@ -136,6 +146,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
+        Island::Agents => w("Agents"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
@@ -406,6 +417,49 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.text(tr("AI limits"), 12.5, 400, c.dim);
             }
         }
+        Island::Agents => {
+            let list = agent_summary(st.agents.as_deref().unwrap_or(&[]), utc(st));
+            let dots = st.cfg.bar.agents == AgentsShows::Dots;
+            if dots {
+                f.gap(2.0);
+            }
+            for (idx, s) in list.iter().enumerate() {
+                if idx > 0 {
+                    f.gap(if dots { 8.0 } else { 11.0 });
+                }
+                let col = phase_color(&c, s.phase);
+                let active = s.phase.active();
+                let r_dot = if active || s.phase == Phase::Failed { 3.8 } else { 3.0 };
+                f.add(10.0, |ui, r| {
+                    if active {
+                        ui.p.circle(r.cx(), r.cy(), 6.2, col.alpha(0.22));
+                    }
+                    ui.p.circle(r.cx(), r.cy(), r_dot, col);
+                });
+                if !dots {
+                    f.gap(4.0);
+                    let (weight, text_col) = if active || s.phase == Phase::Failed {
+                        (600, c.text)
+                    } else if s.phase == Phase::Done {
+                        (400, c.dim)
+                    } else {
+                        (400, c.faint)
+                    };
+                    let name = if s.label == "Other" { tr("Other") } else { s.label.as_str() };
+                    f.text(name, 12.5, weight, text_col);
+                }
+                if s.active() > 0 {
+                    f.gap(if dots { 3.0 } else { 4.0 });
+                    f.text(&s.active().to_string(), 12.0, 600, col);
+                } else if s.phase == Phase::Failed {
+                    f.gap(3.0);
+                    f.text("!", 12.0, 600, c.bad);
+                }
+            }
+            if dots {
+                f.gap(2.0);
+            }
+        }
         Island::Github => {
             let today = st.github.iter().find(|d| d.0 == day).map_or(0, |d| d.2);
             f.icon(g::CODE, 14.0, c.dim);
@@ -526,6 +580,32 @@ pub fn doing(p: Phase) -> &'static str {
         Phase::Working | Phase::Idle => tr("At work"),
     }
 }
+/// Colour for an agent or service phase.
+pub fn phase_color(c: &Palette, p: Phase) -> Color {
+    match p {
+        Phase::Question | Phase::Approval => c.warn,
+        Phase::Working => c.accent,
+        Phase::Failed => c.bad,
+        Phase::Done => c.good,
+        Phase::Idle => c.faint.alpha(0.45),
+    }
+}
+/// Short status summary for one service across its agents.
+pub fn service_state(s: &ServiceStatus) -> String {
+    if s.waiting > 0 && s.working > 0 {
+        format!("{} · {}", tr("{} waiting").replace("{}", &s.waiting.to_string()), tr("{} at work").replace("{}", &s.working.to_string()))
+    } else if s.waiting > 0 {
+        tr("{} waiting").replace("{}", &s.waiting.to_string())
+    } else if s.working > 0 {
+        tr("{} at work").replace("{}", &s.working.to_string())
+    } else if s.phase == Phase::Failed {
+        tr("Stopped by an error").to_string()
+    } else if s.phase == Phase::Done {
+        tr("Finished").to_string()
+    } else {
+        tr("Idle").to_string()
+    }
+}
 pub fn greeting(st: &State) -> String {
     let hello = match minutes(st.now) / 60 {
         5..=11 => tr("Good morning"),
@@ -584,7 +664,8 @@ fn pill(f: &mut Flow, st: &State) {
                     return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
                 }
                 ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                let sub = if a.provider.is_empty() { doing(a.phase).to_string() } else { format!("{} · {}", a.provider, doing(a.phase)) };
+                ui.text(&sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
             });
             f.gap(18.0);
         }

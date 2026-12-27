@@ -2,6 +2,7 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::agents::{summary as agent_summary, visible_for, Agent, Phase, ServiceStatus, Source};
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{Date, DAY};
 use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
@@ -31,6 +32,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Agents => (416.0, (PAD * 2.0 + 34.0 + (agents_height(st) - 10.0).max(160.0)).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
@@ -131,6 +133,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),
+        Island::Agents => agents_panel(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
@@ -356,6 +359,101 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     }
 }
 
+const AGENT_ROW: f32 = 44.0;
+const AGENT_MAX_ROWS: usize = 4;
+
+fn service_card_height(rows: usize) -> f32 {
+    if rows == 0 {
+        48.0 + 10.0
+    } else {
+        22.0 + HEAD + rows.min(AGENT_MAX_ROWS) as f32 * AGENT_ROW + 10.0
+    }
+}
+
+fn agents_height(st: &State) -> f32 {
+    let all = st.agents.as_deref().unwrap_or(&[]);
+    let now = utc(st);
+    agent_summary(all, now).iter().map(|s| service_card_height(visible_for(all, s, now).len())).sum()
+}
+
+fn agents_panel(ui: &mut Ui, mut a: Rect) {
+    let (st, c, now) = (ui.st, ui.c, utc(ui.st));
+    let all = st.agents.as_deref().unwrap_or(&[]);
+    let sum = agent_summary(all, now);
+    let waiting: usize = sum.iter().map(|s| s.waiting).sum();
+    let working: usize = sum.iter().map(|s| s.working).sum();
+    let (status_text, status_col) = if waiting > 0 {
+        (plural(waiting as u64, "agent waits for you", "agents wait for you"), c.warn)
+    } else if working > 0 {
+        (plural(working as u64, "agent at work", "agents at work"), c.accent)
+    } else {
+        (tr("All quiet").to_string(), c.faint)
+    };
+    let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
+    let w = ui.p.measure(tr("Agents"), 15.0, 600) + 9.0;
+    ui.text(&status_text, rect(a.x + w, a.y + 1.0, (a.w - w - 34.0).max(0.0), 24.0), 12.5, 400, status_col);
+    title(ui, &mut a, tr("Agents"), "");
+    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)));
+    a.cut_top(4.0);
+    ui.out.body = Some((a, agents_height(st)));
+}
+
+fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: i64) {
+    let c = ui.c;
+    ui.card(r);
+    let mut q = r.inset(14.0, 11.0);
+    let mut h = q.cut_top(if items.is_empty() { 26.0 } else { HEAD });
+    let col = phase_color(&c, s.phase);
+    let dot = h.cut_left(16.0);
+    if s.phase.active() {
+        ui.p.circle(dot.cx(), dot.cy(), 6.8, col.alpha(0.2));
+    }
+    ui.p.circle(dot.cx(), dot.cy(), 4.2, col);
+    h.cut_left(7.0);
+    let state = service_state(s);
+    let state_col = match s.phase {
+        Phase::Question | Phase::Approval => c.warn,
+        Phase::Working => c.accent,
+        Phase::Failed => c.bad,
+        Phase::Done => c.good,
+        Phase::Idle => c.faint,
+    };
+    let sw = ui.p.measure(&state, 12.0, if s.phase.active() { 600 } else { 400 }).min(h.w * 0.6) + 4.0;
+    ui.right(&state, h.cut_right(sw), 12.0, if s.phase.active() { 600 } else { 400 }, state_col);
+    let name = if s.label == "Other" { tr("Other") } else { s.label.as_str() };
+    ui.text(name, h, 14.0, 600, if items.is_empty() && s.phase == Phase::Idle { c.dim } else { c.text });
+    for a in items.iter().take(AGENT_MAX_ROWS) {
+        let row = q.cut_top(AGENT_ROW).inset(0.0, 2.0);
+        let act = match &a.source {
+            Source::T3Code => Act::Agent(a.id.clone()),
+            Source::Standalone { tool, pid } => Act::FocusAgent { pid: *pid, tool: tool.clone() },
+        };
+        let label = format!("{}: {}", a.title, doing(a.phase));
+        ui.spot(row, &label, 10.0, act);
+        let mut inner = row.inset(6.0, 3.0);
+        let d = inner.cut_left(14.0);
+        ui.p.circle(d.cx(), d.y + 10.0, 3.2, phase_color(&c, a.phase));
+        inner.cut_left(4.0);
+        let mut top = inner.cut_top(18.0);
+        if !a.phase.active() && a.updated_at > 0 && now > a.updated_at {
+            let age = tr("{} ago").replace("{}", &span(now - a.updated_at));
+            let aw = ui.p.measure(&age, 11.5, 400) + 4.0;
+            ui.right(&age, top.cut_right(aw), 11.5, 400, c.faint);
+        }
+        let title_text = if a.title.is_empty() { a.source_name() } else { a.title.as_str() };
+        ui.text(title_text, top, 13.0, if a.phase.active() { 600 } else { 400 }, c.text);
+        let sub = [doing(a.phase), a.project.as_str(), a.source_name()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+        let sub_col = if a.phase.waits() {
+            c.warn
+        } else if a.phase == Phase::Failed {
+            c.bad
+        } else {
+            c.dim
+        };
+        ui.text(&sub, inner, 11.5, 400, sub_col);
+    }
+}
+
 fn github(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let user = &st.cfg.feeds.github;
@@ -526,6 +624,16 @@ pub fn body(ui: &mut Ui, w: &What) {
         }
         return;
     }
+    if *w == What::Widget(Island::Agents) {
+        let all = st.agents.as_deref().unwrap_or(&[]);
+        let now = utc(st);
+        for s in agent_summary(all, now) {
+            let items = visible_for(all, &s, now);
+            let r = a.cut_top(service_card_height(items.len()));
+            service_card(ui, rect(r.x, r.y, r.w, r.h - 10.0), &s, &items, now);
+        }
+        return;
+    }
     if *w != What::Widget(Island::Wallpaper) {
         return;
     }
@@ -607,5 +715,26 @@ mod tests {
         st.cfg.home.media = true;
         ctx.h = 300.0;
         assert_eq!(size(&st, ctx, &what).1, 210.0);
+    }
+
+    #[test]
+    fn agents_panel_grows_with_active_services_and_caps_height() {
+        let mut st = example();
+        let ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1 };
+        let idle = size(&st, ctx, &What::Widget(Island::Agents)).1;
+        st.agents = Some(vec![Agent {
+            id: "a1".into(),
+            title: "Build widget".into(),
+            project: "smooth".into(),
+            run: "1".into(),
+            phase: Phase::Working,
+            service: smooth_core::agents::Service::Claude,
+            provider: "Claude".into(),
+            source: Source::T3Code,
+            updated_at: 0,
+        }]);
+        let busy = size(&st, ctx, &What::Widget(Island::Agents)).1;
+        assert!(busy > idle);
+        assert!(busy <= 620.0);
     }
 }

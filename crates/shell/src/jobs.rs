@@ -397,11 +397,10 @@ fn t3_files() -> Option<Vec<PathBuf>> {
     v.sort();
     Some(v)
 }
-pub fn agents(link: &Link) {
+pub fn agents(link: &Link, standalone: bool) {
     let link = link.clone();
     thread("agents", move || {
-        let rows = os::agents::root().and_then(|r| os::agents::read(&r));
-        link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
+        link.send(Msg::Agents(os::agents::read_all(standalone)));
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.

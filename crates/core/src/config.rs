@@ -49,6 +49,10 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity }
 );
+choice!(
+    /// How much of the agents island the bar shows: service names with dots, or only dots.
+    AgentsShows { Names, Dots }
+);
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
@@ -100,6 +104,7 @@ pub enum Island {
     Disk,
     Network,
     Ai,
+    Agents,
     Github,
     ScreenTime,
     Wallpaper,
@@ -117,6 +122,7 @@ impl Island {
         Island::Disk,
         Island::Network,
         Island::Ai,
+        Island::Agents,
         Island::Github,
         Island::ScreenTime,
         Island::Wallpaper,
@@ -199,6 +205,9 @@ pub struct Bar {
     pub middle_click_closes: bool,
     pub labels: bool,
     pub disk: DiskShows,
+    pub agents: AgentsShows,
+    /// Also watch standalone Claude, Codex, Gemini and Copilot sessions outside T3 Code.
+    pub standalone_agents: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -351,6 +360,8 @@ impl Default for Bar {
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,
+            agents: AgentsShows::Names,
+            standalone_agents: true,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
@@ -443,6 +454,10 @@ impl Config {
     pub fn reads_notifications(&self) -> bool {
         self.home.notifications || self.alerts.in_pill || self.alerts.codes
     }
+    /// Does anything show or announce agents? If not, nothing watches them.
+    pub fn reads_agents(&self) -> bool {
+        self.alerts.agents != Agents::Off || self.bar.order.contains(&Island::Agents)
+    }
     pub fn repair(&mut self) {
         // A language this version does not have, from a newer one or a typo, follows the system.
         if crate::i18n::find(&self.general.language).is_none() {
@@ -500,6 +515,10 @@ mod tests {
         c.bar.floating_panels = true;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
+        c.bar.order.push(Island::Agents);
+        c.bar.agents = AgentsShows::Dots;
+        c.bar.standalone_agents = false;
+        assert!(c.reads_agents());
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 

@@ -112,6 +112,28 @@ fn plan_limits() {
 }
 
 #[test]
+fn agent_sessions() {
+    feed(
+        &[r#"{"timestamp":"2026-12-26T18:00:00.000Z","type":"session_meta","payload":{"id":"s1","cwd":"T:\\Projects\\app","originator":"codex_cli_rs"}}
+{"type":"event_msg","payload":{"type":"task_started"}}"#],
+        |t| drop(agents::codex_session(t, "id", 100, 110, 1)),
+    );
+    feed(
+        &[r#"{"sessionId":"c1","cwd":"T:\\Projects\\app","type":"user","message":{"role":"user","content":"Fix tests"}}
+{"type":"assistant","message":{"stop_reason":"end_turn"}}"#],
+        |t| drop(agents::claude_session(t, "id", "proj", 100, 110, 1)),
+    );
+    feed(
+        &[r#"{"type":"user.message","data":{"content":"Hello"}}
+{"type":"permission.request","data":{}}"#],
+        |t| drop(agents::copilot_session(t, "cwd: C:\\work\\app\nsummary: Fix\n", "id", 100, 110, 1)),
+    );
+    feed(&[r#"{"sessionId":"g1","messages":[{"role":"user","parts":[{"text":"Hi"}]}]}"#], |t| {
+        let _ = (agents::gemini_session(t, "id", "proj", 100, 110, 1), agents::provider_driver(t), agents::parse_timestamp(t));
+    });
+}
+
+#[test]
 fn typed_text() {
     let today = Date::new(2026, 12, 24);
     feed(&["Dentist at 3 pm tomorrow", "Dentysta jutro o 15:30", "Obiad w czwartek 12.00", "1h 30m"], |t| {

@@ -4,9 +4,9 @@ use crate::state::*;
 use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
-use smooth_core::agents::{Agent, Phase};
+use smooth_core::agents::{Agent, Phase, Service, Source};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, AgentsShows, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -188,6 +188,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 "tray-quick" => What::Quick(Quick::Main),
                 _ => What::Quick(Quick::Tray),
             }
+        }
+        "agents-bar" | "agents-dots" => {
+            st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::Agents];
+            st.cfg.bar.agents = if name == "agents-dots" { AgentsShows::Dots } else { AgentsShows::Names };
+            st.code = None;
+            return Some(vec![]);
         }
         "wifi" | "wifi-refreshing" => {
             st.net.scanning = name == "wifi-refreshing";
@@ -391,7 +397,7 @@ fn new_version(newer: bool) -> Update {
 }
 
 fn agent(title: &str, phase: Phase) -> Agent {
-    Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
+    Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase, service: Service::Claude, provider: "Claude".into(), source: Source::T3Code, updated_at: 0 }
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
@@ -666,6 +672,52 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
     st.found = crate::jobs::Found { t3: Some(2), claude: true, ..Default::default() };
+    st.agents = Some(vec![
+        Agent {
+            id: "t3-claude-1".into(),
+            title: "Dark theme for the settings".into(),
+            project: "smooth".into(),
+            run: "1".into(),
+            phase: Phase::Approval,
+            service: Service::Claude,
+            provider: "Claude".into(),
+            source: Source::T3Code,
+            updated_at: utc - 12,
+        },
+        Agent {
+            id: "t3-claude-2".into(),
+            title: "Audit bar layout overflow".into(),
+            project: "smooth".into(),
+            run: "2".into(),
+            phase: Phase::Working,
+            service: Service::Claude,
+            provider: "Claude".into(),
+            source: Source::T3Code,
+            updated_at: utc - 4,
+        },
+        Agent {
+            id: "cli-codex-1".into(),
+            title: "Fix SQLite WAL timestamp check".into(),
+            project: "t3code".into(),
+            run: String::new(),
+            phase: Phase::Working,
+            service: Service::OpenAi,
+            provider: "OpenAI".into(),
+            source: Source::Standalone { tool: "Codex".into(), pid: 0 },
+            updated_at: utc - 8,
+        },
+        Agent {
+            id: "t3-copilot-1".into(),
+            title: "Add unit tests for provider map".into(),
+            project: "smooth".into(),
+            run: "3".into(),
+            phase: Phase::Done,
+            service: Service::Copilot,
+            provider: "Copilot".into(),
+            source: Source::T3Code,
+            updated_at: utc - 240,
+        },
+    ]);
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {

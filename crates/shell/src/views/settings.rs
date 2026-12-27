@@ -188,6 +188,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
         Island::Ai => tr("AI limits"),
+        Island::Agents => tr("Agents"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
@@ -269,6 +270,10 @@ fn rows(l: &mut List, p: Page) {
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
+            if cfg.bar.order.contains(&Island::Agents) {
+                l.pick(tr("On the agents island"), "", picks!(cfg.bar.agents, bar.agents; tr("Names too") => AgentsShows::Names, tr("Only dots") => AgentsShows::Dots));
+                l.toggle(tr("Outside T3 Code"), tr("Also watch standalone Claude, Codex, Gemini and Copilot sessions"), cfg.bar.standalone_agents, |c| c.bar.standalone_agents ^= true);
+            }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
@@ -324,6 +329,8 @@ fn rows(l: &mut List, p: Page) {
                 if st.found.t3.is_some() { tr("The pill tells, a click opens the thread") } else { tr("T3 Code is not on this computer") },
                 picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
             );
+            let agents_on = cfg.bar.order.contains(&Island::Agents);
+            l.switch(tr("Show this island"), "", agents_on, Act::Set(Rc::new(move |c| if agents_on { c.bar.order.retain(|x| *x != Island::Agents) } else { c.bar.order.push(Island::Agents) })));
             l.section(tr("From other programs"));
             for id in &cfg.alerts.muted {
                 let k = id.clone();

@@ -211,6 +211,18 @@ impl App {
                     self.act(Act::Url(link), at);
                 }
             }
+            Act::FocusAgent { pid, tool } => {
+                if let Some(h) = smooth_platform::agents::window_for_pid(pid, &self.st.wins) {
+                    self.close(false);
+                    wins::activate(h);
+                } else {
+                    let needle = tool.split_whitespace().next().unwrap_or(&tool).to_ascii_lowercase();
+                    let matched = self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains(&needle)).map(|a| a.id.clone());
+                    if let Some(id) = matched {
+                        self.show(&id);
+                    }
+                }
+            }
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
                 self.dismiss(id);

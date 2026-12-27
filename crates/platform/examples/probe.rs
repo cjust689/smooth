@@ -143,6 +143,13 @@ fn main() {
                 privacy::watch(show("in use"));
                 wait(200);
             }
+            "agents" => {
+                let all = agents::read_all(true).unwrap_or_default();
+                println!("{} agents", all.len());
+                for a in &all {
+                    println!("  [{:?}/{}] {:?} ({}) {} — {}", a.service, a.provider, a.phase, a.source_name(), a.project, a.title);
+                }
+            }
             _ => println!("unknown"),
         }
         println!("   {:?}", t.elapsed());

@@ -1,6 +1,91 @@
-//! What the agents of T3 Code are doing, worked out from its own records.
+//! What coding agents are doing, from T3 Code and standalone sessions on this computer.
 use crate::config::Agents;
+use crate::date::{Date, DAY};
 use serde_json::Value;
+use std::collections::HashSet;
+
+/// A failed agent stays highlighted on the bar for this long.
+pub const RECENT_FAILED: i64 = 30 * 60;
+/// A finished agent shows as recently done on the bar for this long.
+pub const RECENT_DONE: i64 = 15 * 60;
+/// Recent finished or failed sessions stay listed in the panel for this long.
+pub const PANEL_RECENT: i64 = 6 * 3600;
+
+/// Which AI service runs an agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Service {
+    Claude,
+    OpenAi,
+    Gemini,
+    Copilot,
+    #[default]
+    Other,
+}
+
+impl Service {
+    /// The four main services always shown on the agents island, in order.
+    pub const CORE: [Service; 4] = [Service::Claude, Service::OpenAi, Service::Gemini, Service::Copilot];
+
+    pub fn from_provider(raw: &str) -> Service {
+        let s = raw.trim().to_ascii_lowercase();
+        if s.is_empty() {
+            return Service::Other;
+        }
+        if s.contains("claude") || s.contains("anthropic") {
+            Service::Claude
+        } else if s.contains("codex") || s.contains("openai") || s.contains("chatgpt") || s.starts_with("gpt") {
+            Service::OpenAi
+        } else if s.contains("gemini") || s.contains("antigravity") || s.contains("google") {
+            Service::Gemini
+        } else if s.contains("copilot") {
+            Service::Copilot
+        } else {
+            Service::Other
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::Claude => "Claude",
+            Service::OpenAi => "OpenAI",
+            Service::Gemini => "Gemini",
+            Service::Copilot => "Copilot",
+            Service::Other => "Other",
+        }
+    }
+}
+
+/// Read `(instanceId, driver)` from one of T3 Code's cached provider files.
+pub fn provider_driver(json: &str) -> Option<(String, String)> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let id = v.get("instanceId").and_then(Value::as_str)?.trim();
+    let driver = v.get("driver").and_then(Value::as_str)?.trim();
+    (!id.is_empty() && !driver.is_empty()).then(|| (id.to_string(), driver.to_string()))
+}
+
+/// Human-readable service name for a provider slug.
+pub fn provider_label(raw: &str, service: Service) -> String {
+    if service != Service::Other {
+        return service.name().into();
+    }
+    let s = raw.trim();
+    if s.eq_ignore_ascii_case("opencode") {
+        "OpenCode".into()
+    } else if s.is_empty() {
+        String::new()
+    } else {
+        crate::i18n::capital(s)
+    }
+}
+
+/// Where an agent runs, and how a click reaches it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    T3Code,
+    /// A standalone CLI or app outside T3 Code.
+    Standalone { tool: String, pid: u32 },
+}
 
 /// One thread the way T3 Code keeps it. What does not apply is empty.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -19,6 +104,12 @@ pub struct Row {
     pub request: String,
     /// Work that goes on after the run, as JSON.
     pub background: String,
+    /// Provider or driver slug, such as `claudeAgent`, `codex`, `antigravity`, `copilot`.
+    pub provider: String,
+    /// Last update time in Unix seconds, or 0 when unknown.
+    pub updated_at: i64,
+    /// Underlying provider session id, used to avoid counting the same session twice.
+    pub session_id: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,11 +129,25 @@ impl Phase {
     pub fn waits(self) -> bool {
         matches!(self, Phase::Question | Phase::Approval)
     }
+    pub fn active(self) -> bool {
+        self == Phase::Working || self.waits()
+    }
     pub fn wanted(self, by: Agents) -> bool {
         match by {
             Agents::Off => false,
             Agents::Needed => self.waits() || self == Phase::Failed,
             Agents::All => self.waits() || matches!(self, Phase::Failed | Phase::Done),
+        }
+    }
+    /// Ordering priority: things that need the user come first.
+    pub fn rank(self) -> u8 {
+        match self {
+            Phase::Approval => 5,
+            Phase::Question => 4,
+            Phase::Working => 3,
+            Phase::Failed => 2,
+            Phase::Done => 1,
+            Phase::Idle => 0,
         }
     }
 }
@@ -54,6 +159,60 @@ pub struct Agent {
     pub project: String,
     pub run: String,
     pub phase: Phase,
+    pub service: Service,
+    pub provider: String,
+    pub source: Source,
+    /// Last activity time in Unix seconds, or 0 when unknown.
+    pub updated_at: i64,
+}
+
+impl Agent {
+    pub fn is_t3(&self) -> bool {
+        matches!(self.source, Source::T3Code)
+    }
+    pub fn source_name(&self) -> &str {
+        match &self.source {
+            Source::T3Code => "T3 Code",
+            Source::Standalone { tool, .. } => tool.as_str(),
+        }
+    }
+}
+
+/// Summary of one service across all known agents, for the bar and panel headers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceStatus {
+    pub service: Service,
+    pub label: String,
+    pub phase: Phase,
+    pub working: usize,
+    pub waiting: usize,
+    pub failed: usize,
+    pub done: usize,
+}
+impl ServiceStatus {
+    pub fn active(&self) -> usize {
+        self.working + self.waiting
+    }
+}
+
+/// Parse an ISO-8601 UTC/offset timestamp like `2026-12-26T17:50:51.000Z` into Unix seconds.
+pub fn parse_timestamp(s: &str) -> i64 {
+    let s = s.trim();
+    let Some(day) = s.get(..10).and_then(Date::parse) else { return 0 };
+    let part = |r: std::ops::Range<usize>| s.get(r).and_then(|x| x.parse::<i64>().ok());
+    let mut t = day.days() * DAY;
+    if s.len() > 10 {
+        let (Some(h), Some(m)) = (part(11..13), part(14..16)) else { return 0 };
+        t += h * 3600 + m * 60 + part(17..19).unwrap_or(0);
+    }
+    let zone = s.len().checked_sub(6).and_then(|i| s.get(i..)).filter(|z| s.len() > 19 && z.starts_with(['+', '-']) && z.as_bytes()[3] == b':');
+    if let Some(z) = zone {
+        if let (Some(zh), Some(zm)) = (z.get(1..3).and_then(|x| x.parse::<i64>().ok()), z.get(4..6).and_then(|x| x.parse::<i64>().ok())) {
+            let away = zh * 3600 + zm * 60;
+            t -= if z.starts_with('-') { -away } else { away };
+        }
+    }
+    t.max(0)
 }
 
 /// The same rules T3 Code itself goes by.
@@ -82,8 +241,24 @@ fn phase(r: &Row) -> Phase {
 
 /// The threads the user has started. When a helper of one of them waits, the thread does.
 pub fn agents(rows: &[Row]) -> Vec<Agent> {
-    let mut out: Vec<Agent> =
-        rows.iter().filter(|r| r.parent.is_empty()).map(|r| Agent { id: r.id.clone(), title: r.title.trim().into(), project: r.project.clone(), run: r.run.clone(), phase: phase(r) }).collect();
+    let mut out: Vec<Agent> = rows
+        .iter()
+        .filter(|r| r.parent.is_empty())
+        .map(|r| {
+            let service = Service::from_provider(&r.provider);
+            Agent {
+                id: r.id.clone(),
+                title: r.title.trim().into(),
+                project: r.project.clone(),
+                run: r.run.clone(),
+                phase: phase(r),
+                service,
+                provider: provider_label(&r.provider, service),
+                source: Source::T3Code,
+                updated_at: r.updated_at,
+            }
+        })
+        .collect();
     for r in rows.iter().filter(|r| !r.parent.is_empty()) {
         let asks = phase(r);
         if !asks.waits() {
@@ -104,6 +279,101 @@ pub fn agents(rows: &[Row]) -> Vec<Agent> {
     out
 }
 
+/// Combine T3 Code threads and standalone sessions, skipping any standalone session that belongs to a T3 Code thread.
+pub fn merge(t3: Vec<Agent>, standalone: Vec<Agent>, t3_sessions: &HashSet<String>) -> Vec<Agent> {
+    let mut seen: HashSet<String> = HashSet::with_capacity(t3.len() + standalone.len());
+    let mut out = Vec::with_capacity(t3.len() + standalone.len());
+    for a in t3 {
+        seen.insert(a.id.clone());
+        out.push(a);
+    }
+    for a in standalone {
+        if !t3_sessions.contains(&a.id) && seen.insert(a.id.clone()) {
+            out.push(a);
+        }
+    }
+    out
+}
+
+fn within(updated_at: i64, now: i64, window: i64) -> bool {
+    updated_at == 0 || now <= 0 || now.saturating_sub(updated_at) <= window
+}
+
+/// Status of the four main services (Claude, OpenAI, Gemini, Copilot) plus any other active or recent provider.
+pub fn summary(agents: &[Agent], now: i64) -> Vec<ServiceStatus> {
+    let mut out: Vec<ServiceStatus> = Service::CORE.into_iter().map(|s| ServiceStatus { service: s, label: s.name().into(), phase: Phase::Idle, working: 0, waiting: 0, failed: 0, done: 0 }).collect();
+    let mut others: Vec<String> = vec![];
+    for a in agents {
+        if a.service == Service::Other && (a.phase.active() || matches!(a.phase, Phase::Failed | Phase::Done) && within(a.updated_at, now, PANEL_RECENT)) {
+            let label = if a.provider.is_empty() { Service::Other.name().into() } else { a.provider.clone() };
+            if !others.contains(&label) {
+                others.push(label);
+            }
+        }
+    }
+    for label in others {
+        out.push(ServiceStatus { service: Service::Other, label, phase: Phase::Idle, working: 0, waiting: 0, failed: 0, done: 0 });
+    }
+    for st in &mut out {
+        for a in agents {
+            if !matches_service(a, st) {
+                continue;
+            }
+            match a.phase {
+                Phase::Approval => {
+                    st.waiting += 1;
+                    st.phase = Phase::Approval;
+                }
+                Phase::Question => {
+                    st.waiting += 1;
+                    if st.phase != Phase::Approval {
+                        st.phase = Phase::Question;
+                    }
+                }
+                Phase::Working => {
+                    st.working += 1;
+                    if !st.phase.waits() {
+                        st.phase = Phase::Working;
+                    }
+                }
+                Phase::Failed if within(a.updated_at, now, RECENT_FAILED) => {
+                    st.failed += 1;
+                    if !st.phase.active() {
+                        st.phase = Phase::Failed;
+                    }
+                }
+                Phase::Done if within(a.updated_at, now, RECENT_DONE) => {
+                    st.done += 1;
+                    if st.phase == Phase::Idle {
+                        st.phase = Phase::Done;
+                    }
+                }
+                Phase::Failed | Phase::Done | Phase::Idle => {}
+            }
+        }
+    }
+    out
+}
+
+fn matches_service(a: &Agent, st: &ServiceStatus) -> bool {
+    if a.service != st.service {
+        return false;
+    }
+    if st.service != Service::Other {
+        return true;
+    }
+    let label = if a.provider.is_empty() { Service::Other.name() } else { a.provider.as_str() };
+    label == st.label
+}
+
+/// Active and recent agents for one service, ordered by urgency then recency.
+pub fn visible_for<'a>(agents: &'a [Agent], st: &ServiceStatus, now: i64) -> Vec<&'a Agent> {
+    let mut list: Vec<&Agent> =
+        agents.iter().filter(|a| matches_service(a, st)).filter(|a| a.phase.active() || matches!(a.phase, Phase::Failed | Phase::Done) && within(a.updated_at, now, PANEL_RECENT)).collect();
+    list.sort_by(|a, b| b.phase.rank().cmp(&a.phase.rank()).then_with(|| b.updated_at.cmp(&a.updated_at)).then_with(|| a.title.cmp(&b.title)));
+    list
+}
+
 /// What the user may want to hear about since the last look. A thread seen for the first time is no news:
 /// it has only been renamed or opened again.
 pub fn news<'a>(was: &[Agent], now: &'a [Agent]) -> Vec<&'a Agent> {
@@ -117,6 +387,383 @@ pub fn news<'a>(was: &[Agent], now: &'a [Agent]) -> Vec<&'a Agent> {
             }
         })
         .collect()
+}
+
+/// Last folder name from a Windows or POSIX path.
+pub fn path_name(path: &str) -> String {
+    path.trim().trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or_default().to_string()
+}
+
+/// Single-line title trimmed to a sensible width for rows.
+pub fn short_title(text: &str) -> String {
+    let mut out = String::new();
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        if out.chars().count() >= 72 {
+            break;
+        }
+    }
+    if out.chars().count() > 72 {
+        out = out.chars().take(71).collect::<String>() + "…";
+    }
+    out
+}
+
+/// Read live status from a Codex CLI / VS Code session rollout `.jsonl`.
+/// Returns `None` for sessions originated by T3 Code (already tracked via SQLite).
+pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: u32) -> Option<Agent> {
+    let mut id = fallback_id.to_string();
+    let mut project = String::new();
+    let mut title = String::new();
+    let mut phase = Phase::Idle;
+    let mut updated = mtime;
+    let mut any_turn = false;
+    for line in jsonl.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if let Some(ts) = v.get("timestamp").and_then(Value::as_str) {
+            let parsed = parse_timestamp(ts);
+            if parsed > updated {
+                updated = parsed;
+            }
+        }
+        let kind = v.get("type").and_then(Value::as_str).unwrap_or_default();
+        let payload = v.get("payload");
+        match kind {
+            "session_meta" => {
+                if let Some(p) = payload {
+                    if p.get("originator").and_then(Value::as_str).is_some_and(|o| o.to_ascii_lowercase().starts_with("t3")) {
+                        return None;
+                    }
+                    if let Some(sid) = p.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        id = sid.to_string();
+                    }
+                    if let Some(cwd) = p.get("cwd").and_then(Value::as_str) {
+                        project = path_name(cwd);
+                    }
+                }
+            }
+            "event_msg" => {
+                let Some(p) = payload else { continue };
+                match p.get("type").and_then(Value::as_str).unwrap_or_default() {
+                    "user_message" => {
+                        if title.is_empty() {
+                            if let Some(msg) = p.get("message").and_then(Value::as_str) {
+                                title = short_title(msg);
+                            }
+                        }
+                    }
+                    "task_started" => {
+                        any_turn = true;
+                        phase = Phase::Working;
+                    }
+                    "request_user_input" => {
+                        any_turn = true;
+                        phase = Phase::Question;
+                    }
+                    "exec_approval_request" | "apply_patch_approval_request" => {
+                        any_turn = true;
+                        phase = Phase::Approval;
+                    }
+                    "task_complete" => {
+                        any_turn = true;
+                        phase = Phase::Done;
+                    }
+                    "turn_aborted" => {
+                        any_turn = true;
+                        phase = Phase::Idle;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    if !any_turn {
+        return None;
+    }
+    // A crashed or closed session can leave `task_started` without a matching end event.
+    if phase.active() && pid == 0 && now > 0 && now.saturating_sub(updated) > 120 {
+        phase = Phase::Idle;
+    }
+    if title.is_empty() {
+        title = if project.is_empty() { "Codex".into() } else { project.clone() };
+    }
+    Some(Agent {
+        id,
+        title,
+        project,
+        run: String::new(),
+        phase,
+        service: Service::OpenAi,
+        provider: Service::OpenAi.name().into(),
+        source: Source::Standalone { tool: "Codex".into(), pid },
+        updated_at: updated,
+    })
+}
+
+/// Read live status from a standalone Claude Code session `.jsonl`.
+pub fn claude_session(jsonl: &str, fallback_id: &str, fallback_project: &str, mtime: i64, now: i64, pid: u32) -> Option<Agent> {
+    let mut id = fallback_id.to_string();
+    let mut project = fallback_project.to_string();
+    let mut title = String::new();
+    let mut phase = Phase::Idle;
+    let mut updated = mtime;
+    let mut any_turn = false;
+    for line in jsonl.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if let Some(ts) = v.get("timestamp").and_then(Value::as_str) {
+            let parsed = parse_timestamp(ts);
+            if parsed > updated {
+                updated = parsed;
+            }
+        }
+        if let Some(sid) = v.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            id = sid.to_string();
+        }
+        if let Some(cwd) = v.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            project = path_name(cwd);
+        }
+        let kind = v.get("type").and_then(Value::as_str).unwrap_or_default();
+        match kind {
+            "user" => {
+                if v.get("isMeta").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                any_turn = true;
+                phase = Phase::Working;
+                if title.is_empty() {
+                    if let Some(txt) = extract_claude_user_text(v.pointer("/message/content")) {
+                        title = short_title(&txt);
+                    }
+                }
+            }
+            "progress" => {
+                any_turn = true;
+                phase = Phase::Working;
+            }
+            "assistant" => {
+                any_turn = true;
+                let stop = v.pointer("/message/stop_reason").and_then(Value::as_str).unwrap_or_default();
+                phase = match stop {
+                    "end_turn" | "max_tokens" | "stop_sequence" => Phase::Done,
+                    "tool_use" | "" => Phase::Working,
+                    _ => Phase::Done,
+                };
+            }
+            "system" => match v.get("subtype").and_then(Value::as_str).unwrap_or_default() {
+                "turn_duration" => {
+                    any_turn = true;
+                    phase = Phase::Done;
+                }
+                "error" | "api_error" => {
+                    any_turn = true;
+                    phase = Phase::Failed;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    if !any_turn {
+        return None;
+    }
+    if phase.active() && pid == 0 && now > 0 && now.saturating_sub(updated) > 90 {
+        phase = Phase::Idle;
+    }
+    if title.is_empty() {
+        title = if project.is_empty() { "Claude Code".into() } else { project.clone() };
+    }
+    Some(Agent {
+        id,
+        title,
+        project,
+        run: String::new(),
+        phase,
+        service: Service::Claude,
+        provider: Service::Claude.name().into(),
+        source: Source::Standalone { tool: "Claude Code".into(), pid },
+        updated_at: updated,
+    })
+}
+
+fn extract_claude_user_text(content: Option<&Value>) -> Option<String> {
+    match content? {
+        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| (item.get("type").and_then(Value::as_str) == Some("text")).then(|| item.get("text").and_then(Value::as_str)).flatten().filter(|s| !s.trim().is_empty()).map(String::from)),
+        _ => None,
+    }
+}
+
+/// Read live status from a standalone GitHub Copilot CLI session (`events.jsonl` + `workspace.yaml`).
+pub fn copilot_session(events_jsonl: &str, workspace_yaml: &str, fallback_id: &str, mtime: i64, now: i64, pid: u32) -> Option<Agent> {
+    let mut project = String::new();
+    let mut title = String::new();
+    for line in workspace_yaml.lines() {
+        let Some((k, val)) = line.split_once(':') else { continue };
+        let val = val.trim().trim_matches(['"', '\'']);
+        if val.is_empty() {
+            continue;
+        }
+        match k.trim() {
+            "cwd" => project = path_name(val),
+            "repository" if project.is_empty() => project = path_name(val),
+            "summary" if title.is_empty() => title = short_title(val),
+            _ => {}
+        }
+    }
+    let mut id = fallback_id.to_string();
+    let mut phase = Phase::Idle;
+    let mut updated = mtime;
+    let mut any_turn = false;
+    for line in events_jsonl.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if let Some(ts) = v.get("timestamp").and_then(Value::as_str) {
+            let parsed = parse_timestamp(ts);
+            if parsed > updated {
+                updated = parsed;
+            }
+        }
+        if let Some(sid) = v.pointer("/data/sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            id = sid.to_string();
+        }
+        let kind = v.get("type").and_then(Value::as_str).unwrap_or_default();
+        match kind {
+            "user.message" => {
+                any_turn = true;
+                phase = Phase::Working;
+                if title.is_empty() {
+                    if let Some(msg) = v.pointer("/data/content").and_then(Value::as_str) {
+                        title = short_title(msg);
+                    }
+                }
+            }
+            "assistant.turn_start" | "tool.execution_start" => {
+                any_turn = true;
+                phase = Phase::Working;
+            }
+            "permission.request" => {
+                any_turn = true;
+                phase = Phase::Approval;
+            }
+            "user_input.request" => {
+                any_turn = true;
+                phase = Phase::Question;
+            }
+            "assistant.turn_end" | "session.idle" => {
+                any_turn = true;
+                phase = Phase::Done;
+            }
+            "session.error" => {
+                any_turn = true;
+                phase = Phase::Failed;
+            }
+            _ => {}
+        }
+    }
+    if !any_turn {
+        return None;
+    }
+    if phase.active() && pid == 0 && now > 0 && now.saturating_sub(updated) > 120 {
+        phase = Phase::Idle;
+    }
+    if title.is_empty() {
+        title = if project.is_empty() { "Copilot CLI".into() } else { project.clone() };
+    }
+    Some(Agent {
+        id,
+        title,
+        project,
+        run: String::new(),
+        phase,
+        service: Service::Copilot,
+        provider: Service::Copilot.name().into(),
+        source: Source::Standalone { tool: "Copilot CLI".into(), pid },
+        updated_at: updated,
+    })
+}
+
+/// Read live status from a standalone Gemini CLI chat log (`.jsonl` or `.json`).
+pub fn gemini_session(content: &str, fallback_id: &str, fallback_project: &str, mtime: i64, now: i64, pid: u32) -> Option<Agent> {
+    let mut id = fallback_id.to_string();
+    let project = fallback_project.to_string();
+    let mut title = String::new();
+    let mut phase = Phase::Idle;
+    let mut updated = mtime;
+    let mut any_turn = false;
+    let mut inspect = |v: &Value| {
+        if let Some(ts) = v.get("timestamp").and_then(Value::as_str) {
+            let parsed = parse_timestamp(ts);
+            if parsed > updated {
+                updated = parsed;
+            }
+        }
+        let role = v.get("type").or_else(|| v.get("role")).and_then(Value::as_str).unwrap_or_default();
+        match role {
+            "user" => {
+                any_turn = true;
+                phase = Phase::Working;
+                if title.is_empty() {
+                    let txt = v.get("content").and_then(Value::as_str).or_else(|| v.pointer("/parts/0/text").and_then(Value::as_str));
+                    if let Some(t) = txt {
+                        title = short_title(t);
+                    }
+                }
+            }
+            "gemini" | "model" => {
+                any_turn = true;
+                let has_tool = v.get("toolCalls").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) && v.get("content").and_then(Value::as_str).unwrap_or_default().trim().is_empty();
+                phase = if has_tool { Phase::Working } else { Phase::Done };
+            }
+            "error" => {
+                any_turn = true;
+                phase = Phase::Failed;
+            }
+            _ => {}
+        }
+    };
+    if let Ok(root) = serde_json::from_str::<Value>(content) {
+        if let Some(sid) = root.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            id = sid.to_string();
+        }
+        if let Some(list) = root.get("messages").or_else(|| root.get("history")).and_then(Value::as_array) {
+            for item in list {
+                inspect(item);
+            }
+        } else {
+            inspect(&root);
+        }
+    } else {
+        for line in content.lines() {
+            if let Ok(v) = serde_json::from_str::<Value>(line) {
+                inspect(&v);
+            }
+        }
+    }
+    if !any_turn {
+        return None;
+    }
+    if phase.active() && pid == 0 && now > 0 && now.saturating_sub(updated) > 120 {
+        phase = Phase::Idle;
+    }
+    if title.is_empty() {
+        title = if project.is_empty() { "Gemini CLI".into() } else { project.clone() };
+    }
+    Some(Agent {
+        id,
+        title,
+        project,
+        run: String::new(),
+        phase,
+        service: Service::Gemini,
+        provider: Service::Gemini.name().into(),
+        source: Source::Standalone { tool: "Gemini CLI".into(), pid },
+        updated_at: updated,
+    })
 }
 
 #[cfg(test)]
@@ -169,5 +816,87 @@ mod tests {
         assert_eq!(phases(&v("running", "1"), &asks), [Phase::Question]);
         assert_eq!(phases(&asks, &asks), []);
         assert!(!Phase::Done.wanted(Agents::Needed) && Phase::Done.wanted(Agents::All) && !Phase::Question.wanted(Agents::Off));
+    }
+    #[test]
+    fn maps_providers_to_the_four_services() {
+        for (raw, want) in [
+            ("claudeAgent", Service::Claude),
+            ("claude_work", Service::Claude),
+            ("anthropic", Service::Claude),
+            ("codex", Service::OpenAi),
+            ("openai-personal", Service::OpenAi),
+            ("antigravity", Service::Gemini),
+            ("gemini-cli", Service::Gemini),
+            ("copilot", Service::Copilot),
+            ("github-copilot", Service::Copilot),
+            ("cursor", Service::Other),
+            ("", Service::Other),
+        ] {
+            assert_eq!(Service::from_provider(raw), want, "{raw}");
+        }
+        assert_eq!(provider_label("opencode", Service::Other), "OpenCode");
+        assert_eq!(provider_label("claudeAgent", Service::Claude), "Claude");
+        assert_eq!(provider_driver(r#"{"instanceId":"work_claude","driver":"claudeAgent"}"#), Some(("work_claude".into(), "claudeAgent".into())));
+        assert_eq!(provider_driver(r#"{"instanceId":"","driver":"codex"}"#), None);
+    }
+    #[test]
+    fn summary_always_lists_four_services_and_respects_recency() {
+        let now = 100_000;
+        let list = agents(&[
+            Row { provider: "claudeAgent".into(), updated_at: now - 10, ..row("c1", "running") },
+            Row { provider: "claudeAgent".into(), request: "user_input".into(), updated_at: now - 5, ..row("c2", "running") },
+            Row { provider: "codex".into(), updated_at: now - 60, ..row("o1", "failed") },
+            Row { provider: "antigravity".into(), updated_at: now - 4000, ..row("g1", "failed") },
+            Row { provider: "copilot".into(), updated_at: now - 120, ..row("p1", "completed") },
+            Row { provider: "cursor".into(), updated_at: now - 5, ..row("u1", "running") },
+        ]);
+        let sum = summary(&list, now);
+        assert_eq!(sum.len(), 5);
+        assert_eq!((sum[0].service, sum[0].phase, sum[0].working, sum[0].waiting), (Service::Claude, Phase::Question, 1, 1));
+        assert_eq!((sum[1].service, sum[1].phase, sum[1].failed), (Service::OpenAi, Phase::Failed, 1));
+        assert_eq!((sum[2].service, sum[2].phase, sum[2].failed), (Service::Gemini, Phase::Idle, 0), "an old failure does not stay red");
+        assert_eq!((sum[3].service, sum[3].phase, sum[3].done), (Service::Copilot, Phase::Done, 1));
+        assert_eq!((sum[4].service, sum[4].label.as_str(), sum[4].working), (Service::Other, "Cursor", 1));
+        let claude_rows = visible_for(&list, &sum[0], now);
+        assert_eq!(claude_rows.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["c2", "c1"]);
+    }
+    #[test]
+    fn parses_standalone_sessions_and_deduplicates_t3_code() {
+        let now = 1_700_000_100;
+        let codex_t3 = r#"{"type":"session_meta","payload":{"id":"s1","cwd":"T:\\proj","originator":"t3code"}}
+{"type":"event_msg","payload":{"type":"task_started"}}"#;
+        assert!(codex_session(codex_t3, "f", now - 5, now, 123).is_none(), "T3 Code sessions are skipped");
+
+        let codex_cli = r#"{"type":"session_meta","payload":{"id":"s2","cwd":"T:\\Projects\\smooth","originator":"codex_cli_rs"}}
+{"type":"event_msg","payload":{"type":"user_message","message":"Fix the bar layout"}}
+{"type":"event_msg","payload":{"type":"task_started"}}"#;
+        let c = codex_session(codex_cli, "f", now - 5, now, 456).unwrap();
+        assert_eq!((c.service, c.phase, c.project.as_str(), c.title.as_str()), (Service::OpenAi, Phase::Working, "smooth", "Fix the bar layout"));
+        // Stale session with no live process falls back to Idle.
+        assert_eq!(codex_session(codex_cli, "f", now - 500, now, 0).unwrap().phase, Phase::Idle);
+
+        let claude_log = r#"{"sessionId":"cl-1","cwd":"T:\\Projects\\app","type":"user","message":{"role":"user","content":"Add dark mode"}}
+{"sessionId":"cl-1","type":"assistant","message":{"stop_reason":"end_turn"}}"#;
+        let cl = claude_session(claude_log, "f", "", now - 10, now, 0).unwrap();
+        assert_eq!((cl.service, cl.phase, cl.project.as_str(), cl.title.as_str()), (Service::Claude, Phase::Done, "app", "Add dark mode"));
+
+        let copilot_log = r#"{"type":"user.message","data":{"content":"Write unit tests"}}
+{"type":"permission.request","data":{}}"#;
+        let cp = copilot_session(copilot_log, "cwd: C:\\work\\api\n", "cp-1", now - 2, now, 789).unwrap();
+        assert_eq!((cp.service, cp.phase, cp.project.as_str(), cp.title.as_str()), (Service::Copilot, Phase::Approval, "api", "Write unit tests"));
+
+        let gemini_log = r#"{"sessionId":"gm-1","messages":[{"role":"user","parts":[{"text":"Explain Rust lifetimes"}]}]}"#;
+        let gm = gemini_session(gemini_log, "f", "demo", now - 3, now, 321).unwrap();
+        assert_eq!((gm.service, gm.phase, gm.project.as_str(), gm.title.as_str()), (Service::Gemini, Phase::Working, "demo", "Explain Rust lifetimes"));
+
+        let t3 = agents(&[Row { provider: "claudeAgent".into(), session_id: "cl-1".into(), ..row("t3-1", "running") }]);
+        let merged = merge(t3, vec![cl, c], &HashSet::from(["cl-1".into()]));
+        assert_eq!(merged.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["t3-1", "s2"]);
+    }
+    #[test]
+    fn parses_iso_timestamps() {
+        assert_eq!(parse_timestamp("1970-01-02T00:00:10.500Z"), DAY + 10);
+        assert_eq!(parse_timestamp("1970-01-01T02:00:00+02:00"), 0);
+        assert_eq!(parse_timestamp("not-a-date"), 0);
     }
 }
