@@ -107,8 +107,12 @@ try {
 
     if ($Install) {
         Write-Host "Installing Smooth via --install..."
-        Start-Process -FilePath $targetExe -ArgumentList "--install" -Wait -NoNewWindow
-        Write-Host "Installed. Launch Smooth from Start Menu or run smooth.exe."
+        # Not `-Wait`: that also waits for the installed copy, which the installer starts and which goes on.
+        $installer = Start-Process -FilePath $targetExe -ArgumentList "--install" -NoNewWindow -PassThru
+        $null = $installer.Handle
+        $installer.WaitForExit()
+        if ($installer.ExitCode -ne 0) { exit $installer.ExitCode }
+        Write-Host "Installed and started."
         exit 0
     }
 
