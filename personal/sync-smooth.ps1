@@ -53,6 +53,20 @@ if (-not $NoTheme) {
     }
 }
 
+# A running copy is found by its settings folder, so both are asked: the live one and Smooth-Dev.
+function Stop-Smooth([string]$Exe) {
+    $before = $env:SMOOTH_HOME
+    try {
+        foreach ($folder in $null, (Join-Path $env:LOCALAPPDATA "Smooth-Dev")) {
+            $env:SMOOTH_HOME = $folder
+            Start-Process -FilePath $Exe -ArgumentList "--quit" -Wait -NoNewWindow
+        }
+    } finally {
+        $env:SMOOTH_HOME = $before
+    }
+    Start-Sleep -Milliseconds 400
+}
+
 Push-Location $repoRoot
 try {
     if ($Test) {
@@ -74,8 +88,7 @@ try {
         Where-Object { $_.ExecutablePath -ieq $targetExe }
     if ($runningTarget) {
         Write-Host "Stopping running Smooth ($targetExe)..."
-        Start-Process -FilePath $targetExe -ArgumentList "--quit" -Wait -NoNewWindow
-        Start-Sleep -Milliseconds 400
+        Stop-Smooth $targetExe
     }
 
     if ($useRelease) {
@@ -103,8 +116,7 @@ try {
     $anyRunning = Get-CimInstance Win32_Process -Filter "Name='smooth.exe'" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($anyRunning -and $anyRunning.ExecutablePath) {
         Write-Host "Stopping running Smooth ($($anyRunning.ExecutablePath))..."
-        Start-Process -FilePath $anyRunning.ExecutablePath -ArgumentList "--quit" -Wait -NoNewWindow
-        Start-Sleep -Milliseconds 400
+        Stop-Smooth $anyRunning.ExecutablePath
     }
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
