@@ -32,7 +32,8 @@ pub fn stamp(root: &Path) -> Option<(u64, SystemTime)> {
     Some((m.len(), m.modified().ok()?))
 }
 
-/// Only what has moved in the last days, and of a conversation nothing but its title.
+/// Only what has moved in the last days, and of a conversation nothing but its title. A message that was called off before its
+/// turn has a run as well, which has never begun and says nothing about the one before.
 const THREADS: &CStr = c"
 SELECT t.thread_id, t.title,
   (SELECT p.title FROM projection_projects p WHERE p.project_id = t.project_id),
@@ -47,7 +48,7 @@ SELECT t.thread_id, t.title,
 FROM orchestration_v2_projection_threads t
 LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
   SELECT l.run_id FROM orchestration_v2_projection_runs l
-  WHERE l.thread_id = t.thread_id AND l.status <> 'queued' ORDER BY l.ordinal DESC LIMIT 1)
+  WHERE l.thread_id = t.thread_id AND l.status NOT IN ('queued', 'cancelled') ORDER BY l.ordinal DESC LIMIT 1)
 WHERE t.updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?1 || ' days')
   AND t.archived_at IS NULL AND t.deleted_at IS NULL";
 

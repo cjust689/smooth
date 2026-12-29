@@ -1299,18 +1299,23 @@ fn agents(f: &mut Flow, st: &State) {
     f.add((says + 8.0 + 3.0 * COUNT).min(270.0), |ui, r| {
         ui.text(called(a), rect(r.x, 3.0, r.w, 18.0), 13.0, 600, c.text);
         let mut below = rect(r.x, 20.0, r.w, 16.0);
-        for (n, col) in [(l.done, c.good), (l.failed, c.bad), (l.working, c.accent), (l.waiting, c.warn)].into_iter().filter(|x| x.0 > 0 && l.all() > 1) {
+        for (n, col) in [(l.done, c.good), (l.failed, c.bad), (l.working, c.dim), (l.waiting, c.warn)].into_iter().filter(|x| x.0 > 0 && l.all() > 1) {
             let mut q = below.cut_right(COUNT);
             q.cut_left(6.0);
             let dot = q.cut_left(8.0);
             ui.p.circle(dot.cx(), dot.cy(), 3.2, col);
             ui.right(&n.to_string(), q, 11.5, 600, col);
         }
-        // Work goes on by itself. All else is for the user.
-        let col = if a.phase == Phase::Working { c.dim } else { phase_color(&c, a.phase) };
-        ui.text(doing(a.phase), below, 11.5, 400, col);
+        ui.text(doing(a.phase), below, 11.5, 400, need_color(&c, a.phase));
     });
     f.gap(16.0);
+}
+/// Work goes on by itself, all else is for the user. The accent may look the same as what warns, so it is not used here.
+pub fn need_color(c: &Palette, p: Phase) -> Color {
+    match p {
+        Phase::Working => c.dim,
+        p => phase_color(c, p),
+    }
 }
 /// Colour for an agent or service phase.
 pub fn phase_color(c: &Palette, p: Phase) -> Color {

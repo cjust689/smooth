@@ -51,7 +51,7 @@ SELECT t.thread_id, t.title,
 FROM orchestration_v2_projection_threads t
 LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
   SELECT l.run_id FROM orchestration_v2_projection_runs l
-  WHERE l.thread_id = t.thread_id AND l.status <> 'queued' ORDER BY l.ordinal DESC LIMIT 1)
+  WHERE l.thread_id = t.thread_id AND l.status NOT IN ('queued', 'cancelled') ORDER BY l.ordinal DESC LIMIT 1)
 WHERE t.updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?1 || ' days')
   AND t.archived_at IS NULL AND t.deleted_at IS NULL";
 
@@ -74,8 +74,9 @@ fn provider_drivers(root: &Path) -> HashMap<String, String> {
 
 /// `None` when there is no such database, or one of a version this does not understand.
 pub fn read(root: &Path) -> Option<Vec<Row>> {
-    let drivers = provider_drivers(root);
-    let rows = Db::open(&database(root))?.rows(THREADS, 2)?;
+    known(Db::open(&database(root))?.rows(THREADS, 2)?, &provider_drivers(root))
+}
+fn known(rows: Vec<Vec<String>>, drivers: &HashMap<String, String>) -> Option<Vec<Row>> {
     let row = |v: Vec<String>| {
         let [id, title, project, parent, run, status, queued, request, request_payload, preview, background, provider, updated, session_id, seen] = <[String; 15]>::try_from(v).ok()?;
         let provider = drivers.get(&provider).cloned().unwrap_or(provider);
@@ -618,4 +619,52 @@ pub fn read_all(include_standalone: bool) -> Option<Vec<Agent>> {
         return None;
     }
     Some(sessions::merge(t3_agents, standalone, &t3_sessions))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smooth_core::sessions::Phase;
+
+    #[test]
+    fn a_thread_is_known_by_its_last_run_that_began_and_by_when_it_was_opened() {
+        // Its runs in their order, and when it was opened, settled and put off. All of it ends or ended at five o'clock.
+        type Thread = (&'static str, &'static [&'static str], &'static str, Phase, Option<bool>);
+        let threads: [Thread; 8] = [
+            ("called off", &["completed", "running", "cancelled", "cancelled"], r#"{"lastVisitedAt":"T4"}"#, Phase::Working, None),
+            ("next one", &["running", "queued"], r#"{"lastVisitedAt":"T4"}"#, Phase::Working, None),
+            ("unread", &["completed", "cancelled"], r#"{"lastVisitedAt":"T4"}"#, Phase::Done, Some(false)),
+            ("read", &["completed"], r#"{"lastVisitedAt":"T5"}"#, Phase::Done, Some(true)),
+            ("settled", &["completed"], r#"{"lastVisitedAt":"T4","settledAt":"T6"}"#, Phase::Done, Some(true)),
+            ("goes on", &["completed"], r#"{"lastVisitedAt":"T3","settledAt":"T4"}"#, Phase::Done, Some(false)),
+            ("later", &["completed"], r#"{"lastVisitedAt":"T4","snoozedUntil":"9999-01-01T00:00:00.000Z"}"#, Phase::Done, Some(true)),
+            ("not noted", &["completed"], "{}", Phase::Done, None),
+        ];
+        let (mut all, mut runs) = (vec![], vec![]);
+        for (id, of, notes, ..) in &threads {
+            all.push(format!("('{id}', '{id}', 'p', '{notes}', '', 'codex', '9999', NULL, NULL)"));
+            runs.extend(of.iter().enumerate().map(|(n, s)| format!("('{id} {n}', '{id}', {n}, '{s}', 'codex', {})", if *s == "completed" { "'T5'" } else { "NULL" })));
+        }
+        let sql = format!(
+            "WITH orchestration_v2_projection_threads(thread_id, title, project_id, payload_json, active_provider_thread_id, default_provider, updated_at, archived_at, deleted_at) AS (VALUES {}),
+             orchestration_v2_projection_runs(run_id, thread_id, ordinal, status, provider, completed_at) AS (VALUES {}),
+             projection_projects(project_id, title) AS (VALUES ('p', 'smooth')),
+             orchestration_v2_projection_runtime_requests(thread_id, kind, payload_json, status, created_at) AS (VALUES ('', '', '', '', '')),
+             orchestration_v2_projection_messages(thread_id, role, payload_json, created_at) AS (VALUES ('', '', '{{}}', '')),
+             orchestration_v2_projection_provider_threads(provider_thread_id, payload_json, provider_session_id) AS (VALUES ('-', '{{}}', '')) {}",
+            all.join(","),
+            runs.join(","),
+            THREADS.to_str().unwrap()
+        );
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let rows = known(db.rows(&std::ffi::CString::new(sql).unwrap(), 2).unwrap(), &HashMap::new()).unwrap();
+        let found = sessions::agents(&rows);
+        assert_eq!(found.len(), threads.len());
+        for (id, _, _, phase, seen) in threads {
+            let a = found.iter().find(|a| a.id == id).unwrap();
+            assert_eq!(a.phase, phase, "{id}");
+            // Of one that is still at work nobody asks.
+            assert!(phase == Phase::Working || a.seen == seen, "{id}: {:?}", a.seen);
+        }
+    }
 }

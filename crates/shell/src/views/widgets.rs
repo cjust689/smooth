@@ -776,7 +776,7 @@ fn agent_card(ui: &mut Ui, r: Rect, s: &AgentCard, now: i64) {
     ui.card(r);
     let mut q = r.inset(14.0, 11.0);
     let mut h = q.cut_top(if items.is_empty() { 26.0 } else { HEAD });
-    let col = phase_color(&c, s.phase);
+    let col = if s.need { need_color(&c, s.phase) } else { phase_color(&c, s.phase) };
     let dot = h.cut_left(16.0);
     if s.phase.active() {
         ui.p.circle(dot.cx(), dot.cy(), 6.8, col.alpha(0.2));
