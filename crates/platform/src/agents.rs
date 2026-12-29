@@ -48,7 +48,8 @@ SELECT t.thread_id, t.title,
 FROM orchestration_v2_projection_threads t
 LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
   SELECT l.run_id FROM orchestration_v2_projection_runs l
-  WHERE l.thread_id = t.thread_id AND l.status NOT IN ('queued', 'cancelled') ORDER BY l.ordinal DESC LIMIT 1)
+  WHERE l.thread_id = t.thread_id AND l.status <> 'queued'
+    AND NOT (l.status = 'cancelled' AND json_extract(l.payload_json, '$.startedAt') IS NULL) ORDER BY l.ordinal DESC LIMIT 1)
 WHERE t.updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?1 || ' days')
   AND t.archived_at IS NULL AND t.deleted_at IS NULL";
 

@@ -51,7 +51,8 @@ SELECT t.thread_id, t.title,
 FROM orchestration_v2_projection_threads t
 LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
   SELECT l.run_id FROM orchestration_v2_projection_runs l
-  WHERE l.thread_id = t.thread_id AND l.status NOT IN ('queued', 'cancelled') ORDER BY l.ordinal DESC LIMIT 1)
+  WHERE l.thread_id = t.thread_id AND l.status <> 'queued'
+    AND NOT (l.status = 'cancelled' AND json_extract(l.payload_json, '$.startedAt') IS NULL) ORDER BY l.ordinal DESC LIMIT 1)
 WHERE t.updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?1 || ' days')
   AND t.archived_at IS NULL AND t.deleted_at IS NULL";
 
@@ -629,9 +630,11 @@ mod tests {
     #[test]
     fn a_thread_is_known_by_its_last_run_that_began_and_by_when_it_was_opened() {
         // Its runs in their order, and when it was opened, settled and put off. All of it ends or ended at five o'clock.
+        // "stopped" was called off as well, but after it had begun: T3 Code was closed meanwhile.
         type Thread = (&'static str, &'static [&'static str], &'static str, Phase, Option<bool>);
-        let threads: [Thread; 8] = [
+        let threads: [Thread; 9] = [
             ("called off", &["completed", "running", "cancelled", "cancelled"], r#"{"lastVisitedAt":"T4"}"#, Phase::Working, None),
+            ("cut short", &["completed", "stopped"], r#"{"lastVisitedAt":"T4"}"#, Phase::Idle, Some(false)),
             ("next one", &["running", "queued"], r#"{"lastVisitedAt":"T4"}"#, Phase::Working, None),
             ("unread", &["completed", "cancelled"], r#"{"lastVisitedAt":"T4"}"#, Phase::Done, Some(false)),
             ("read", &["completed"], r#"{"lastVisitedAt":"T5"}"#, Phase::Done, Some(true)),
@@ -643,11 +646,16 @@ mod tests {
         let (mut all, mut runs) = (vec![], vec![]);
         for (id, of, notes, ..) in &threads {
             all.push(format!("('{id}', '{id}', 'p', '{notes}', '', 'codex', '9999', NULL, NULL)"));
-            runs.extend(of.iter().enumerate().map(|(n, s)| format!("('{id} {n}', '{id}', {n}, '{s}', 'codex', {})", if *s == "completed" { "'T5'" } else { "NULL" })));
+            runs.extend(of.iter().enumerate().map(|(n, s)| {
+                let ended = if matches!(*s, "completed" | "stopped") { "'T5'" } else { "NULL" };
+                let began = if matches!(*s, "queued" | "cancelled") { "null" } else { r#""T2""# };
+                let status = if *s == "stopped" { "cancelled" } else { s };
+                format!("('{id} {n}', '{id}', {n}, '{status}', 'codex', {ended}, '{{\"startedAt\":{began}}}')")
+            }));
         }
         let sql = format!(
             "WITH orchestration_v2_projection_threads(thread_id, title, project_id, payload_json, active_provider_thread_id, default_provider, updated_at, archived_at, deleted_at) AS (VALUES {}),
-             orchestration_v2_projection_runs(run_id, thread_id, ordinal, status, provider, completed_at) AS (VALUES {}),
+             orchestration_v2_projection_runs(run_id, thread_id, ordinal, status, provider, completed_at, payload_json) AS (VALUES {}),
              projection_projects(project_id, title) AS (VALUES ('p', 'smooth')),
              orchestration_v2_projection_runtime_requests(thread_id, kind, payload_json, status, created_at) AS (VALUES ('', '', '', '', '')),
              orchestration_v2_projection_messages(thread_id, role, payload_json, created_at) AS (VALUES ('', '', '{{}}', '')),
