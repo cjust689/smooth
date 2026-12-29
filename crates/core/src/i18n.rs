@@ -602,6 +602,13 @@ pub const ADDONS: &[&str] = &[
     "Mute reminders",
     "Unmute reminders",
     "Tomorrow",
+    "Show on desktop",
+    "Keep the Life Status panel on your desktop behind open windows",
+    "Hide from desktop",
+    "Back to desktop",
+    "Reset desktop position",
+    "Moves the desktop panel back to the top-right corner",
+    "Desktop widget",
 ];
 /// Whether every language other than English has this text, or as many as have those of the add-ons.
 pub fn known(en: &str) -> bool {

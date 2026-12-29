@@ -68,6 +68,11 @@ pub enum Grab {
         island: Island,
         grip: (f32, f32),
     },
+    /// A desktop-layer widget being dragged across the desktop.
+    Desktop {
+        island: Island,
+        grip: (f32, f32),
+    },
     /// A window hanging on the pointer by its picture.
     Window,
     /// Pressed beside the switcher, which is gone. Whoever lies there is not to get the release alone.
@@ -132,7 +137,7 @@ const LEVEL: Duration = Duration::from_millis(1500);
 
 impl App {
     fn index(&self, win: isize) -> Option<usize> {
-        self.screens.iter().position(|s| s.input == win)
+        self.screens.iter().position(|s| s.has_window(win))
     }
 
     pub fn input(&mut self, e: Ev) {
@@ -147,7 +152,7 @@ impl App {
                 // Automatic checks only pretend to have a pointer, so Windows says it is not here.
                 if matches!(self.grab, Grab::None) && !self.run.hands_off && !self.dropping {
                     if let Some(n) = self.index(h) {
-                        self.point(n, None);
+                        self.point_win(n, h, None);
                     }
                 }
             }
@@ -196,13 +201,15 @@ impl App {
         if matches!(self.grab, Grab::Window) {
             return self.haul();
         }
-        self.at_the_edge(n);
+        if !self.screens[n].is_desktop_input(h) {
+            self.at_the_edge(n);
+        }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let along = |p: (f32, f32)| self.screens[n].edge.turn(p).0;
         let at = along((x, y));
         match &self.grab {
             Grab::None => {
-                self.point(n, Some((x, y)));
+                self.point_win(n, h, Some((x, y)));
                 self.point_clip();
             }
             Grab::Press { slot, place, x: px, y: py, take: Some(id), button: Button::Left, .. } => {
@@ -299,6 +306,10 @@ impl App {
             Grab::Pinned { island, grip } => {
                 let (island, grip) = (*island, *grip);
                 self.drag_pinned(n, island, grip, sx, sy);
+            }
+            Grab::Desktop { island, grip } => {
+                let (island, grip) = (*island, *grip);
+                self.drag_desktop(n, island, grip, sx, sy);
             }
             Grab::Sheet(from, was) => {
                 let by = (was.0 + x - from.0, was.1 + y - from.1);
@@ -404,7 +415,10 @@ impl App {
     /// The pointer is at a point of screen `n`, or has left it.
     pub fn point(&mut self, n: usize, at: Option<(f32, f32)>) {
         let win = self.screens[n].input;
-        let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.modal_allows(*s)).map(|(s, p)| (win, s, p));
+        self.point_win(n, win, at);
+    }
+    pub fn point_win(&mut self, n: usize, win: isize, at: Option<(f32, f32)>) {
+        let hit = at.and_then(|(x, y)| self.screens[n].hit_for(&self.st, win, x, y)).filter(|(s, _)| self.modal_allows(*s)).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
         let edge = hit.zip(at).filter(|((_, s, _), (x, y))| self.screens[n].edge(*s, *x, *y).is_some()).map(|(h, _)| (h.0, h.1));
         if edge != self.edge {
@@ -649,12 +663,12 @@ impl App {
             return self.let_go();
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
-        self.point(n, Some((x, y)));
+        self.point_win(n, h, Some((x, y)));
         self.hide_tip();
         self.tray_hover.end();
         self.end_peek();
         self.show_focus(None);
-        let hit = self.screens[n].hit(&self.st, x, y);
+        let hit = self.screens[n].hit_for(&self.st, h, x, y);
         if let Some(menu) = self.shown.menu.as_ref().filter(|_| !matches!(hit, Some((Slot::Menu, _)))) {
             let open = match &menu.what {
                 What::Menu(Menu::App(id)) => Some(id.as_str()),
@@ -717,6 +731,19 @@ impl App {
                 return;
             }
         }
+        if let Slot::Desktop(island) = slot {
+            if self.shown.panel.is_some() && !self.panel().is_some_and(crate::overlay::in_the_middle) {
+                self.close(false);
+            }
+            if place.is_none() && button == Button::Left {
+                if let Some(r) = self.screens[n].surface(slot).map(|s| s.rect) {
+                    win::capture(Some(h));
+                    self.shown.dragged_desktop = Some(island);
+                    self.grab = Grab::Desktop { island, grip: (x - r.x, y - r.y) };
+                }
+                return;
+            }
+        }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             if slot == Slot::Sheet && button == Button::Left && matches!(self.screens[n].surface(Slot::Sheet).map(|s| &s.what), Some(What::Settings(_))) {
                 self.resume_tray_input(h);
@@ -764,6 +791,9 @@ impl App {
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {
+                if matches!(slot, Slot::Desktop(_) | Slot::Pinned(_)) && wins::foreground() != h {
+                    self.keep_open(h);
+                }
                 self.set_field(Some(*f));
                 self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
                 Grab::Text(*f, slot)
@@ -890,13 +920,16 @@ impl App {
                 self.aside();
                 self.dirty |= topic::VIEW;
             }
+            Grab::Desktop { island, .. } => {
+                self.finish_drag_desktop(island);
+            }
             Grab::Window => self.drop_window(),
             Grab::Tray => self.drop_tray(false),
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
         if let Some(n) = self.screens.iter().position(|s| s.m.id == monitor) {
-            self.point(n, Some((x, y)));
+            self.point_win(n, h, Some((x, y)));
         }
     }
     /// The button was released where we could not see it.
@@ -931,6 +964,9 @@ impl App {
                 self.shown.dragged = None;
                 self.aside();
                 self.dirty |= topic::VIEW;
+            }
+            Grab::Desktop { island, .. } => {
+                self.finish_drag_desktop(island);
             }
             Grab::Window => {
                 self.shown.cargo = None;
@@ -1140,7 +1176,7 @@ impl App {
     fn wheel(&mut self, h: isize, turn: win::Wheel, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
-        let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let Some((slot, place)) = self.screens[n].hit_for(&self.st, h, x, y) else { return };
         if !self.modal_allows(slot) {
             return;
         }
@@ -1479,7 +1515,7 @@ impl App {
             return;
         }
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
-        if self.shown.panel.is_none() && self.shown.menu.is_none() {
+        if self.shown.panel.is_none() && self.shown.menu.is_none() && self.st.field.is_none() {
             return;
         }
         let menu = self.shown.menu.is_some();
@@ -1507,6 +1543,12 @@ impl App {
                         self.set_field(None);
                         self.forget_password();
                         self.dirty |= topic::VIEW;
+                    }
+                    _ if self.shown.panel.is_none() && self.shown.menu.is_none() => {
+                        self.set_field(None);
+                        for s in &self.screens {
+                            s.sink_desktop();
+                        }
                     }
                     _ => self.close(true),
                 }
@@ -1628,10 +1670,20 @@ impl App {
     }
     /// The surface that has the keyboard.
     pub fn front(&self) -> Option<(usize, Slot)> {
-        let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
-        let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
-        let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
-        Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?))
+        if let Some(p) = self.shown.menu.as_ref().or(self.shown.panel.as_ref()) {
+            let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
+            let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
+            return Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?));
+        }
+        let field = self.st.field?;
+        for (n, s) in self.screens.iter().enumerate() {
+            for slot in s.pinned_islands().map(Slot::Pinned).chain(s.desktop_islands().map(Slot::Desktop)) {
+                if s.surface(slot).is_some_and(|f| f.page.edit(field).is_some()) {
+                    return Some((n, slot));
+                }
+            }
+        }
+        None
     }
     /// Move the focus along the reading order.
     fn step(&mut self, by: isize) {
@@ -1785,13 +1837,13 @@ impl App {
         if let (Some((w, x, y)), Grab::None) = (self.pointer, &self.grab) {
             if let Some(n) = self.index(w) {
                 let over = self.hover;
-                let hit = self.screens[n].hit(&self.st, x, y).map(|(s, p)| (w, s, p));
+                let hit = self.screens[n].hit_for(&self.st, w, x, y).map(|(s, p)| (w, s, p));
                 if hit == over {
                     if let Some((_, slot, place)) = over {
                         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
                     }
                 } else {
-                    self.point(n, Some((x, y)));
+                    self.point_win(n, w, Some((x, y)));
                 }
             }
         }
@@ -1800,7 +1852,8 @@ impl App {
                 let s = &self.screens[n];
                 if let Some(r) = s.surface(slot).and_then(|f| Some(f.page.caret()?.offset(f.rect.x, f.rect.y))) {
                     let r = crate::surface::px(r, s.scale);
-                    win::caret(s.input, r.x as i32 - s.input_bounds.0, r.y as i32 - s.input_bounds.1, r.h as i32);
+                    let (target, bounds) = s.input_for(slot);
+                    win::caret(target, r.x as i32 - bounds.0, r.y as i32 - bounds.1, r.h as i32);
                 }
             }
         }
@@ -2076,7 +2129,7 @@ impl App {
         self.cancel(Tick::Unhover);
         if !self.run.hands_off {
             let front = wins::foreground();
-            if !self.screens.iter().any(|s| s.input == front) {
+            if !self.screens.iter().any(|s| s.has_window(front)) {
                 self.before = front;
             }
             win::focus(h);
@@ -2102,7 +2155,7 @@ impl App {
             self.last = (sx, sy);
             self.at_the_edge(n);
             self.point(n, None);
-            let on = self.screens[n].hit(&self.st, at.0, at.1);
+            let on = self.screens[n].hit_for(&self.st, h, at.0, at.1);
             let spot = on.and_then(|(s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| (matches!(s.act, Act::Slide(_)), s.take.is_some()));
             let under = match (on, spot) {
                 (Some((slot, _)), _) if self.pull(n, slot, at, Pull::Stop) => Under::Moving,

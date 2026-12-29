@@ -396,6 +396,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.desktops",
             "bar.agents",
             "bar.standalone_agents",
+            "life.desktop",
             "life.reminders",
             "life.water_interval_minutes",
             "life.meds_hour",
@@ -822,20 +823,34 @@ fn islands(l: &mut List) {
             l.pick(tr("On the agents island"), "", picks!(cfg.bar.agents, bar.agents; tr("Pill") => AgentsShows::Pill, tr("Names too") => AgentsShows::Names, tr("Only dots") => AgentsShows::Dots));
             l.toggle(tr("Outside T3 Code"), tr("Also watch standalone Claude, Codex, Gemini and Copilot sessions"), cfg.bar.standalone_agents, |c| c.bar.standalone_agents ^= true);
         }
-        if i == Island::Life && now.is_some() {
-            l.toggle(tr("Gentle reminders"), tr("Nudge in the pill for hydration, meds, movement and due follow-ups"), cfg.life.reminders, |c| c.life.reminders ^= true);
-            if cfg.life.reminders {
-                let water_sub = if cfg.life.water_interval_minutes == 0 { String::new() } else { tr("Every {} min while behind on water").replace("{}", &cfg.life.water_interval_minutes.to_string()) };
-                l.pick(tr("Hydration reminder"), &water_sub, picks!(cfg.life.water_interval_minutes, life.water_interval_minutes; tr("Off") => 0, "60" => 60, "90" => 90, "120" => 120));
-                l.pick(tr("Meds & vitamins check"), tr("Gentle nudge if still unchecked"), picks!(cfg.life.meds_hour, life.meds_hour; "8:00" => 8, "9:00" => 9, "10:00" => 10, "12:00" => 12));
-                l.pick(tr("Movement nudge"), tr("Afternoon reminder to stretch, walk or get outside"), picks!(cfg.life.move_hour, life.move_hour; "13:00" => 13, "15:00" => 15, "17:00" => 17));
-            }
-            let path = smooth_platform::util::data_dir().join("life.json").to_string_lossy().into_owned();
-            l.button(tr("Open life.json"), tr("Shared file for T3 Code and agents"), tr("Open"), Act::Url(path));
-        }
         if i == Island::Desktops && now.is_some() {
             l.pick(tr("On the desktops island"), "", picks!(cfg.bar.desktops, bar.desktops; tr("Dots") => Desks::Dots, tr("Numbers") => Desks::Numbers));
         }
+    }
+    l.section(tr("Life Status"));
+    l.toggle(tr("Show on desktop"), tr("Keep the Life Status panel on your desktop behind open windows"), cfg.life.desktop, |c| c.life.desktop ^= true);
+    if cfg.life.desktop && (cfg.life.desktop_x.is_some() || !cfg.life.desktop_screen.is_empty()) {
+        l.button(
+            tr("Reset desktop position"),
+            tr("Moves the desktop panel back to the top-right corner"),
+            tr("Reset"),
+            Act::Set(Rc::new(|c| {
+                c.life.desktop_screen.clear();
+                c.life.desktop_x = None;
+                c.life.desktop_y = None;
+            })),
+        );
+    }
+    if cfg.life_active() {
+        l.toggle(tr("Gentle reminders"), tr("Nudge in the pill for hydration, meds, movement and due follow-ups"), cfg.life.reminders, |c| c.life.reminders ^= true);
+        if cfg.life.reminders {
+            let water_sub = if cfg.life.water_interval_minutes == 0 { String::new() } else { tr("Every {} min while behind on water").replace("{}", &cfg.life.water_interval_minutes.to_string()) };
+            l.pick(tr("Hydration reminder"), &water_sub, picks!(cfg.life.water_interval_minutes, life.water_interval_minutes; tr("Off") => 0, "60" => 60, "90" => 90, "120" => 120));
+            l.pick(tr("Meds & vitamins check"), tr("Gentle nudge if still unchecked"), picks!(cfg.life.meds_hour, life.meds_hour; "8:00" => 8, "9:00" => 9, "10:00" => 10, "12:00" => 12));
+            l.pick(tr("Movement nudge"), tr("Afternoon reminder to stretch, walk or get outside"), picks!(cfg.life.move_hour, life.move_hour; "13:00" => 13, "15:00" => 15, "17:00" => 17));
+        }
+        let path = smooth_platform::util::data_dir().join("life.json").to_string_lossy().into_owned();
+        l.button(tr("Open life.json"), tr("Shared file for T3 Code and agents"), tr("Open"), Act::Url(path));
     }
     // On an upright bar there is only room for the compact form.
     if Island::ALL.iter().any(|i| i.meter() && cfg.bar.zone(*i).is_some()) && !cfg.bar.edge.upright() {
@@ -1493,6 +1508,9 @@ mod tests {
             "ai.accounts",
             "steam.api_key",
             "steam.pinned_chats",
+            "life.desktop_screen",
+            "life.desktop_x",
+            "life.desktop_y",
         ];
         let on_pages = reset(Page::About).1;
         let mut all: Vec<&str> = on_pages.iter().chain(&stays).copied().collect();

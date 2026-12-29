@@ -401,6 +401,8 @@ pub enum Act {
     LifeDeleteFollowUp(String),
     /// Remove all completed follow-ups.
     LifeClearDoneFollowUps,
+    /// Show the Life Status panel on the desktop (enables desktop mode if hidden).
+    ShowLifeDesktop,
     NoteDismiss(u32),
     NotesDismiss(Vec<u32>),
     /// Show all notifications of a sender, or only the newest again.
@@ -880,6 +882,8 @@ pub struct State {
     pub autostart: bool,
     /// Widget panels currently pinned on top of other windows.
     pub pinned: HashSet<Island>,
+    /// Widget panels currently living on the desktop behind normal windows.
+    pub desktop: HashSet<Island>,
     /// Show only active/recent services in a slimmer Agents panel.
     pub agents_compact: bool,
     /// Whether T3 Code is currently snapped into compact always-on-top mode.
@@ -1074,6 +1078,7 @@ impl State {
             claude_ready: false,
             autostart: false,
             pinned: HashSet::new(),
+            desktop: HashSet::new(),
             agents_compact: false,
             t3_mini: false,
             installed: false,

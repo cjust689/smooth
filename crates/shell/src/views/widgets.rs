@@ -135,8 +135,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Widget(i) => *i,
         _ => return,
     };
-    if pinnable(i) && st.pinned.contains(&i) {
-        // Quiet drag affordance centered in the top padding while pinned.
+    if pinnable(i) && (st.pinned.contains(&i) || st.desktop.contains(&i)) {
+        // Quiet drag affordance centered in the top padding while pinned or resting on the desktop.
         ui.p.fill(rect(area.cx() - 16.0, 6.0, 32.0, 3.0), 1.5, c.text.alpha(0.18));
     }
     // These have more buttons up there, and place it among them.
@@ -1261,12 +1261,16 @@ fn life_panel(ui: &mut Ui, mut a: Rect) {
         c.dim
     };
 
-    let bell_btn = rect(a.right() - 90.0, a.y - 3.0, 30.0, 30.0);
-    let gear_btn = rect(a.right() - 58.0, a.y - 3.0, 30.0, 30.0);
-    let pin_btn = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
+    let on_desktop = st.desktop.contains(&Island::Life);
+    let pinned_over_desktop = st.pinned.contains(&Island::Life) && st.cfg.life.desktop;
+    let close_btn = on_desktop.then(|| rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0));
+    let shift = if on_desktop { 32.0 } else { 0.0 };
+    let bell_btn = rect(a.right() - 90.0 - shift, a.y - 3.0, 30.0, 30.0);
+    let gear_btn = rect(a.right() - 58.0 - shift, a.y - 3.0, 30.0, 30.0);
+    let pin_btn = rect(a.right() - 26.0 - shift, a.y - 3.0, 30.0, 30.0);
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
-    h.cut_right(96.0);
+    h.cut_right(96.0 + shift);
     let tw = ui.p.measure(tr("Life Status"), 15.0, 600) + 9.0;
     ui.text(tr("Life Status"), h.cut_left(tw), 15.0, 600, c.text);
     ui.text(&sub_text, rect(h.x, h.y + 1.0, h.w, h.h), 12.5, 400, sub_col);
@@ -1283,7 +1287,19 @@ fn life_panel(ui: &mut Ui, mut a: Rect) {
     bs.role = Role::Toggle(rem_on);
     bs.tip = Some(rem_label.into());
     ui.icon_button(gear_btn, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Islands)));
-    pin_button(ui, pin_btn, Island::Life);
+    if pinned_over_desktop {
+        ui.p.fill(pin_btn, pin_btn.h / 2.0, c.accent.alpha(0.18));
+        ui.p.icon(g::UNPIN, pin_btn, 14.0, c.accent);
+        let s = ui.spot(pin_btn, tr("Back to desktop"), pin_btn.h / 2.0, Act::PinWidget(Island::Life));
+        s.role = Role::Toggle(true);
+        s.tip = Some(tr("Back to desktop").into());
+    } else {
+        pin_button(ui, pin_btn, Island::Life);
+    }
+    if let Some(cb) = close_btn {
+        let s = ui.icon_button(cb, g::CLOSE, tr("Hide from desktop"), Act::Set(std::rc::Rc::new(|cfg| cfg.life.desktop = false)));
+        s.tip = Some(tr("Hide from desktop").into());
+    }
 
     let open_tasks = st.life.open_tasks();
     let open_followups = st.life.open_followups();

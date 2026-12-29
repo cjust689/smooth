@@ -577,6 +577,17 @@ impl App {
                     self.life_changed();
                 }
             }
+            Act::ShowLifeDesktop => {
+                self.close(false);
+                if self.st.pinned.contains(&Island::Life) {
+                    self.unpin_widget(Island::Life);
+                }
+                if !self.st.cfg.life.desktop {
+                    self.set(|c| c.life.desktop = true);
+                } else {
+                    self.sync_desktop();
+                }
+            }
             Act::NoteOpen(id) => {
                 let note = self.st.note(id).cloned();
                 // After a while of focus: to the break that has begun, and to what came in the meantime.

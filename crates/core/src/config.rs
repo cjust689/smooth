@@ -1114,6 +1114,13 @@ impl SteamCfg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LifeCfg {
+    /// Keep the Life Status panel on the desktop behind normal windows (no bar pill required).
+    pub desktop: bool,
+    /// Display key (`Display::key`) where the desktop panel sits; empty means the main screen.
+    pub desktop_screen: String,
+    /// Saved top-left position on that screen in interface units; `None` docks to the top-right desktop margin.
+    pub desktop_x: Option<f32>,
+    pub desktop_y: Option<f32>,
     /// Gentle pill reminders for hydration, meds/vitamins, movement, and due follow-ups.
     pub reminders: bool,
     /// Minutes between gentle hydration nudges while behind on water (0 = off).
@@ -1130,7 +1137,7 @@ pub struct LifeCfg {
 
 impl Default for LifeCfg {
     fn default() -> Self {
-        Self { reminders: true, water_interval_minutes: 90, meds_hour: 10, move_hour: 15, wake_hour: 8, sleep_hour: 22 }
+        Self { desktop: true, desktop_screen: String::new(), desktop_x: None, desktop_y: None, reminders: true, water_interval_minutes: 90, meds_hour: 10, move_hour: 15, wake_hour: 8, sleep_hour: 22 }
     }
 }
 
@@ -1471,6 +1478,10 @@ impl Config {
     /// Does anything need Steam friends or presence? If not, nothing is polled.
     pub fn reads_steam(&self) -> bool {
         self.bar.zone(Island::Steam).is_some()
+    }
+    /// Whether Life Status is shown either on the desktop or on the bar.
+    pub fn life_active(&self) -> bool {
+        self.life.desktop || self.bar.zone(Island::Life).is_some()
     }
     pub fn repair(&mut self) {
         // A language this version does not have, from a newer one or a typo, follows the system.

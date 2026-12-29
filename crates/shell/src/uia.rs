@@ -83,6 +83,7 @@ fn surface_no(s: Slot) -> usize {
         Slot::Note => 4,
         Slot::Bar(i) => 5 + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
         Slot::Pinned(i) => 5 + Island::ALL.len() + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
+        Slot::Desktop(i) => 5 + 2 * Island::ALL.len() + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
     }
 }
 fn encode(s: Slot, p: Place) -> usize {
@@ -103,7 +104,10 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
             let i = n.checked_sub(5)?;
             match Island::ALL.get(i) {
                 Some(b) => Slot::Bar(*b),
-                None => Slot::Pinned(*Island::ALL.get(i - Island::ALL.len())?),
+                None => match Island::ALL.get(i - Island::ALL.len()) {
+                    Some(p) => Slot::Pinned(*p),
+                    None => Slot::Desktop(*Island::ALL.get(i.checked_sub(2 * Island::ALL.len())?)?),
+                },
             }
         }
     };

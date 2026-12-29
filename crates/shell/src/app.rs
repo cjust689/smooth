@@ -610,6 +610,7 @@ impl App {
         a.look();
         a.windows();
         a.build()?;
+        a.sync_desktop();
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
@@ -1265,6 +1266,13 @@ impl App {
     fn event(&mut self, e: Ev) {
         match e {
             Ev::Active(h, on) => {
+                if let Some(i) = self.screens.iter().position(|s| s.is_desktop_input(h)) {
+                    if !on {
+                        self.set_field(None);
+                        self.screens[i].sink_desktop();
+                    }
+                    return;
+                }
                 if !self.screens.iter().any(|s| s.input == h) {
                     return;
                 }
@@ -1439,7 +1447,11 @@ impl App {
         if ACTIVATED.contains(&code) {
             self.activated();
             // Nothing of ours goes above what has just taken the whole screen: a game may lose it again over that.
-            let full = wins::fullscreen(wins::foreground());
+            let front = wins::foreground();
+            let full = wins::fullscreen(front);
+            for s in &self.screens {
+                s.sync_desktop_zorder(front);
+            }
             for s in self.screens.iter().filter(|s| full != Some(s.m.id)) {
                 // A tray app's own popup must be free to appear over Quick settings.
                 if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
@@ -2233,6 +2245,7 @@ impl App {
                     .collect();
             }
             self.st.pinned = self.shown.pinned.iter().map(|p| p.island).collect();
+            self.sync_desktop();
             if self.failed >= GIVE_BACK {
                 self.take_over();
             } else {
@@ -3179,7 +3192,7 @@ impl App {
         let monitor = if self.screen(monitor).is_some() { monitor } else { self.here() };
         let Some(screen) = self.screen(monitor) else { return };
         let what = What::Widget(island);
-        let pos = screen.surface(Slot::Pop).filter(|s| s.what == what).map(|s| (s.rect.x, s.rect.y)).unwrap_or_else(|| {
+        let pos = screen.surface(Slot::Pop).filter(|s| s.what == what).or_else(|| screen.surface(Slot::Desktop(island))).map(|s| (s.rect.x, s.rect.y)).unwrap_or_else(|| {
             let from = screen.island(island).or_else(|| screen.island(Island::Pill)).unwrap_or_else(|| rect(screen.ctx.w / 2.0, screen.ctx.h, 0.0, 0.0));
             let r = crate::layout::above(&self.st, screen.ctx, from, crate::views::size(&self.st, &self.gfx.shared, screen.ctx, &what), 10.0);
             (r.x, r.y)
@@ -3193,6 +3206,7 @@ impl App {
         } else {
             self.prepare(&what);
         }
+        self.sync_desktop();
         self.aside();
         self.dirty |= topic::VIEW | topic::PIN;
     }
@@ -3200,12 +3214,80 @@ impl App {
         if !self.st.pinned.remove(&island) {
             return;
         }
+        let last = self.shown.pinned.iter().find(|p| p.island == island).cloned();
         self.shown.pinned.retain(|p| p.island != island);
         if self.shown.dragged == Some(island) {
             self.shown.dragged = None;
         }
+        if island == Island::Life && self.st.cfg.life.desktop {
+            if let Some(p) = last {
+                let key = self.st.displays.iter().find(|d| d.monitor == p.monitor).map(|d| d.key.clone()).unwrap_or_default();
+                self.set(|c| {
+                    c.life.desktop_screen = key;
+                    c.life.desktop_x = Some(p.pos.0.round());
+                    c.life.desktop_y = Some(p.pos.1.round());
+                });
+            }
+        }
+        self.sync_desktop();
         self.aside();
         self.dirty |= topic::VIEW | topic::PIN;
+    }
+    /// Reconcile persistent desktop-layer widgets (such as Life Status) with settings and available monitors.
+    pub fn sync_desktop(&mut self) {
+        self.shown.desktop.clear();
+        self.st.desktop.clear();
+        if self.st.cfg.life.desktop && !self.st.pinned.contains(&Island::Life) {
+            let target_mon = if !self.st.cfg.life.desktop_screen.is_empty() {
+                self.st.displays.iter().find(|d| d.key == self.st.cfg.life.desktop_screen).map(|d| d.monitor).filter(|m| self.screens.iter().any(|s| s.m.id == *m))
+            } else {
+                None
+            }
+            .or_else(|| self.screens.iter().find(|s| s.m.id == self.st.main).map(|s| s.m.id))
+            .or_else(|| self.screens.first().map(|s| s.m.id));
+            if let Some(monitor) = target_mon {
+                if let Some(s) = self.screen(monitor) {
+                    let sz = crate::views::size(&self.st, &self.gfx.shared, s.ctx, &What::Widget(Island::Life));
+                    let raw = (self.st.cfg.life.desktop_x.unwrap_or((s.ctx.w - sz.0 - 28.0).max(16.0)), self.st.cfg.life.desktop_y.unwrap_or(28.0));
+                    let pos = crate::layout::clamp_panel(s.ctx, raw, sz);
+                    self.shown.desktop.push(crate::overlay::Pinned { island: Island::Life, monitor, pos });
+                    self.st.desktop.insert(Island::Life);
+                }
+            }
+        }
+        self.dirty |= topic::LIFE | topic::VIEW;
+    }
+    pub fn drag_desktop(&mut self, fallback_screen: usize, island: Island, grip: (f32, f32), sx: i32, sy: i32) {
+        let mon = util::monitor_at(sx, sy);
+        let idx = self.screens.iter().position(|s| s.m.id == mon).unwrap_or(fallback_screen);
+        let Some(s) = self.screens.get(idx) else { return };
+        let (lx, ly) = s.desktop_point(sx, sy);
+        let sz = crate::views::size(&self.st, &self.gfx.shared, s.ctx, &What::Widget(island));
+        let pos = crate::layout::clamp_panel(s.ctx, (lx - grip.0, ly - grip.1), sz);
+        let target_mon = s.m.id;
+        if let Some(p) = self.shown.desktop.iter_mut().find(|p| p.island == island) {
+            p.monitor = target_mon;
+            p.pos = pos;
+        }
+        self.dirty |= topic::VIEW;
+    }
+    pub fn finish_drag_desktop(&mut self, island: Island) {
+        self.shown.dragged_desktop = None;
+        if island == Island::Life {
+            if let Some(p) = self.shown.desktop.iter().find(|p| p.island == island).cloned() {
+                let key = self.st.displays.iter().find(|d| d.monitor == p.monitor).map(|d| d.key.clone()).unwrap_or_default();
+                self.set(|c| {
+                    c.life.desktop_screen = key;
+                    c.life.desktop_x = Some(p.pos.0.round());
+                    c.life.desktop_y = Some(p.pos.1.round());
+                });
+            }
+        }
+        let front = wins::foreground();
+        for s in &self.screens {
+            s.sync_desktop_zorder(front);
+        }
+        self.dirty |= topic::VIEW;
     }
     pub fn move_pinned_widget(&mut self, island: Island, monitor: isize, from: Rect) {
         let Some(screen) = self.screen(monitor) else { return };
@@ -3727,7 +3809,7 @@ impl App {
     }
     /// Gentle, non-intrusive Life Status pill reminders (hydration, meds, movement, due follow-ups).
     fn remind_life(&mut self) {
-        if self.st.cfg.bar.zone(Island::Life).is_none() || self.st.cfg.alerts.do_not_disturb || self.shared() {
+        if !self.st.cfg.life_active() || self.st.cfg.alerts.do_not_disturb || self.shared() {
             return;
         }
         if self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) {
@@ -3926,8 +4008,11 @@ impl App {
             self.st.traffic.clear();
             self.later(Tick::Stats, 0);
         }
-        let gone: Vec<Island> = self.st.pinned.iter().copied().filter(|i| now.bar.zone(*i).is_none()).collect();
+        let gone: Vec<Island> = self.st.pinned.iter().copied().filter(|i| now.bar.zone(*i).is_none() && !(*i == Island::Life && now.life.desktop)).collect();
         gone.into_iter().for_each(|i| self.unpin_widget(i));
+        if was.life.desktop != now.life.desktop || was.life.desktop_screen != now.life.desktop_screen || was.life.desktop_x != now.life.desktop_x || was.life.desktop_y != now.life.desktop_y {
+            self.sync_desktop();
+        }
         let shows = |c: &Config, i| c.bar.zone(i).map(|_| (c.bar.disk, c.bar.gpu, c.bar.card.clone()));
         if [Island::Disk, Island::Gpu].into_iter().any(|i| shows(&now, i).is_some() && shows(&now, i) != shows(&was, i)) {
             self.looks = 0;
