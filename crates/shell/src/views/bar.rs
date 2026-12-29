@@ -3,7 +3,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
-use smooth_core::agents::{Maker, Phase};
+use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::bluetooth::{rings, DeviceKind};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{AgentsShows, Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol};
@@ -272,8 +272,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
             Pill::Toast => super::note::whole(st.toast.as_ref()?),
             Pill::Agents => match st.busy_agents()[..] {
                 [a] => (pair(&a.title, doing(a.phase)), Act::Agent(a.id.clone())),
-                [a, ..] if a.by != Maker::T3 => (a.by.name().into(), Act::Agent(a.id.clone())),
-                _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
+                ref all => (how_many(all), Act::Open(What::Menu(Menu::Agents))),
             },
             Pill::Hint => (st.hint.as_ref().map(|h| format!("{} {}", h.what, h.how).trim().into())?, Act::Toggle(What::Home)),
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
@@ -1278,6 +1277,15 @@ pub fn service_state(s: &ServiceStatus) -> String {
         tr("Idle").to_string()
     }
 }
+/// Several agents in a few words. They all wait, or none of them does.
+pub fn how_many(all: &[&Agent]) -> String {
+    let n = all.len() as u64;
+    if all.iter().any(|a| a.phase.waits()) {
+        plural(n, "agent waits for you", "agents wait for you")
+    } else {
+        plural(n, "agent at work", "agents at work")
+    }
+}
 pub fn greeting(st: &State) -> String {
     let hello = match minutes(st.now) / 60 {
         5..=11 => tr("Good morning"),
@@ -1398,12 +1406,8 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 None => ui.p.icon(g::CODE, r, 16.0, c.dim),
             });
             f.gap(10.0);
-            let n = list.len() as u64;
-            let title = match n {
-                1 => a.title.clone(),
-                _ if waits => plural(n, "agent waits for you", "agents wait for you"),
-                _ => plural(n, "agent at work", "agents at work"),
-            };
+            let n = list.len();
+            let title = if n == 1 { a.title.clone() } else { how_many(&list) };
             let w = f.sh.measure(&title, 13.0, 600, None).0.ceil() + 2.0;
             f.add(w.clamp(60.0, 230.0), |ui, r| {
                 if n > 1 {
@@ -1841,6 +1845,18 @@ mod tests {
         use super::*;
         let st = State::new(Default::default(), plain());
         assert!(matches!(whole(&st, Island::ShowDesktop, 0), Some((_, Act::ShowDesktop))));
+    }
+    #[test]
+    fn the_pill_leads_to_one_agent_and_lists_several() {
+        use super::*;
+        let mut st = State::new(Default::default(), plain());
+        let agent = |id: &str, phase| Agent { id: id.into(), title: id.into(), project: String::new(), run: String::new(), phase, by: Maker::T3, within: vec![] };
+        st.cfg.alerts.agents = smooth_core::config::Agents::All;
+        st.agents = Some(vec![agent("a", Phase::Working), agent("b", Phase::Question)]);
+        assert!(matches!(whole(&st, Island::Pill, 0), Some((_, Act::Agent(id))) if id == "b"), "the only one that waits");
+        st.agents.as_mut().unwrap().push(agent("c", Phase::Approval));
+        let (label, act) = whole(&st, Island::Pill, 0).unwrap();
+        assert!(label == "2 agents wait for you" && matches!(act, Act::Open(What::Menu(Menu::Agents))));
     }
 
     #[test]
