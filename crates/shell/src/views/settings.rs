@@ -812,7 +812,7 @@ fn islands(l: &mut List) {
             );
         }
         if i == Island::Agents && now.is_some() {
-            l.pick(tr("On the agents island"), "", picks!(cfg.bar.agents, bar.agents; tr("Names too") => AgentsShows::Names, tr("Only dots") => AgentsShows::Dots));
+            l.pick(tr("On the agents island"), "", picks!(cfg.bar.agents, bar.agents; tr("Pill") => AgentsShows::Pill, tr("Names too") => AgentsShows::Names, tr("Only dots") => AgentsShows::Dots));
             l.toggle(tr("Outside T3 Code"), tr("Also watch standalone Claude, Codex, Gemini and Copilot sessions"), cfg.bar.standalone_agents, |c| c.bar.standalone_agents ^= true);
         }
         if i == Island::Desktops && now.is_some() {

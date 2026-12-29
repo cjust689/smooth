@@ -19,6 +19,7 @@ This branch is Smooth with add-ons of its own, and tracks personal tooling that 
 | Add-on | Where it lives |
 | --- | --- |
 | `Agents` island and panel: Claude, Codex, Gemini, Copilot, VS Code and Antigravity, also outside T3 Code | `sessions.rs` in `core` and `platform`, `agents_panel` in `views/widgets.rs` |
+| The agents as a pill of their own (`bar.agents = "pill"`, or `names` / `dots`): the one that matters most, orange when it waits, never covered by music. The pill in the middle then leaves them out | `lead` in `core/sessions.rs`, `agents_apart` in `state.rs`, `agents` in `views/bar.rs` |
 | `Steam` island and panel | `steam.rs` in `core` and `platform`, `steam_panel` in `views/widgets.rs` |
 | Panels pinned on top of other windows | `Slot::Pinned` in `overlay.rs`, `pin_widget` and its neighbours in `app.rs` |
 | `Compact T3` and `Compact Chat`, windows beside the others | `sidecar` in `app.rs` |

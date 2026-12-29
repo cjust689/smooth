@@ -66,7 +66,9 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         }
         // Too tight: apps matter more than the widgets, and those furthest from the pill go first. What only is to be
         // clicked goes after all that is to be read.
-        let rank = |i: Island| (!matches!(i, Island::Tray | Island::Desktops | Island::ShowDesktop), from_pill(i));
+        // The pill of the agents is there to be seen, wherever it is.
+        let far = |i: Island| if i == Island::Agents && st.agents_apart() { 0 } else { from_pill(i) };
+        let rank = |i: Island| (!matches!(i, Island::Tray | Island::Desktops | Island::ShowDesktop), far(i));
         // Keep the island showing an open panel even if its button would no longer fit.
         let Some(out) = items.iter().map(|i| i.kind).filter(|i| !i.fixed() && Some(*i) != owner).max_by_key(|i| rank(*i)) else { break };
         items.retain(|i| i.kind != out);
@@ -306,6 +308,18 @@ mod tests {
         assert!(shown(&st, Some((Island::Pill, (456.0, 700.0)))));
         st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
         assert!(shown(&st, None));
+    }
+    #[test]
+    fn the_pill_of_the_agents_stays_where_others_find_no_room() {
+        use smooth_core::config::AgentsShows;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1000.0, 1600.0);
+        st.cfg.bar.order = vec![Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Network, Island::Github, Island::Agents];
+        let mut there = |st: &State| islands(st, &sh, &mut ctx, None).iter().any(|i| i.0 == Island::Agents);
+        st.cfg.bar.agents = AgentsShows::Names;
+        assert!(!there(&st), "the last one in the row");
+        st.cfg.bar.agents = AgentsShows::Pill;
+        assert!(there(&st));
     }
     #[test]
     fn from_right_to_left_the_bar_begins_on_the_right() {

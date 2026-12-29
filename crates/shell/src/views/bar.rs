@@ -10,7 +10,7 @@ use smooth_core::config::{AgentsShows, Ai, AtRest, Bar, Count, DateShows, Desks,
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{comma, pair, plural, span, tr};
-use smooth_core::sessions::{summary as agent_summary, ServiceStatus};
+use smooth_core::sessions::{lead, summary as agent_summary, Lead, ServiceStatus};
 use smooth_core::stash::StashKind;
 use smooth_core::steam::{bar_summary as steam_summary, Persona};
 use smooth_core::usage::{seats, Plan, Window};
@@ -139,7 +139,12 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
         let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
-        s.alt = toast.and_then(|t| super::note::about(st, &t.note, t.to == To::Flash)).unwrap_or(Act::Open(What::Menu(Menu::Bar)));
+        s.alt = match toast.and_then(|t| super::note::about(st, &t.note, t.to == To::Flash)) {
+            Some(about) => about,
+            // A click may lead straight to an agent. The panel is still there then.
+            None if i == Island::Agents && st.agents_apart() => Act::Toggle(What::Widget(i)),
+            None => Act::Open(What::Menu(Menu::Bar)),
+        };
         s.detail = detail(st, i, ctx.monitor);
         s.take = match st.pill(ctx.monitor) {
             Pill::Shot if i == Island::Pill => st.shot.map(|s| s.id),
@@ -147,7 +152,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
             _ => None,
         };
         s.tip = match i {
-            Island::Agents if upright || st.cfg.bar.agents == AgentsShows::Dots => Some(s.detail.clone()),
+            Island::Agents if upright || st.cfg.bar.agents != AgentsShows::Names => Some(s.detail.clone()),
             Island::Steam if upright => Some(s.detail.clone()),
             // A number alone says neither which limit it is nor whether that much is used or left.
             Island::Ai => Some(s.detail.clone()).filter(|d| !d.is_empty()),
@@ -294,6 +299,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
+        Island::Agents if st.agents_apart() => {
+            let l = leading(st);
+            let label = l.agent.map_or(tr("Agents").into(), |a| pair(called(a), doing(a.phase)));
+            Some((label, l.agent.filter(|_| l.active() == 1).map_or(Act::Toggle(What::Widget(i)), super::widgets::reach)))
+        }
         Island::Agents => w("Agents"),
         Island::Github => w("GitHub"),
         Island::Steam => Some(("Steam".into(), Act::Toggle(What::Widget(i)))),
@@ -668,6 +678,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st),
+        Island::Agents if st.agents_apart() => return agents(f, st),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
@@ -935,7 +946,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Agents => {
             let list = agent_summary(st.sessions.as_deref().unwrap_or(&[]), utc(st));
             // Names are too long for an upright bar.
-            let dots = f.down || st.cfg.bar.agents == AgentsShows::Dots;
+            let dots = f.down || st.cfg.bar.agents != AgentsShows::Names;
             if dots {
                 f.gap(2.0);
             }
@@ -1258,6 +1269,53 @@ pub fn doing(p: Phase) -> &'static str {
         Phase::Done => tr("Finished"),
         Phase::Working | Phase::Idle => tr("At work"),
     }
+}
+fn leading(st: &State) -> Lead<'_> {
+    lead(st.sessions.as_deref().unwrap_or(&[]), utc(st))
+}
+fn called(a: &smooth_core::sessions::Agent) -> &str {
+    if a.title.is_empty() {
+        a.source_name()
+    } else {
+        &a.title
+    }
+}
+/// The pill of the agents: which one matters most, what it does, and how many there are besides. It never gives way to
+/// anything, and is as wide for all of them, so that the apps next to it stay where they are.
+fn agents(f: &mut Flow, st: &State) {
+    const COUNT: f32 = 25.0;
+    let (c, l) = (f.c, leading(st));
+    let Some(a) = l.agent else { return f.add(H, |ui, r| ui.p.icon(g::CODE, r, 16.0, c.dim)) };
+    let phases = [Phase::Question, Phase::Approval, Phase::Working, Phase::Failed, Phase::Done];
+    let says = phases.iter().map(|p| f.wide(doing(*p), 11.5, 400)).fold(0.0, f32::max).ceil();
+    let waits = a.phase.waits();
+    if let Some(ui) = f.ui.as_mut().filter(|_| waits) {
+        let r = ui.p.area();
+        ui.p.fill(r, super::radius(st, &What::Island(Island::Agents), (r.w, r.h)), c.warn.alpha(0.18));
+    }
+    f.gap(12.0);
+    f.add(18.0, |ui, r| super::marks::draw(ui.p, &a.provider, r.center(18.0, 18.0), c.text));
+    f.gap(10.0);
+    f.add((says + 8.0 + 2.0 * COUNT).min(260.0), |ui, r| {
+        ui.text(called(a), rect(r.x, 3.0, r.w, 18.0), 13.0, 600, c.text);
+        let mut below = rect(r.x, 20.0, r.w, 16.0);
+        for (n, col) in [(l.working, c.accent), (l.waiting, c.warn)].into_iter().filter(|x| x.0 > 0 && l.active() > 1) {
+            let mut q = below.cut_right(COUNT);
+            q.cut_left(6.0);
+            let dot = q.cut_left(8.0);
+            ui.p.circle(dot.cx(), dot.cy(), 3.2, col);
+            ui.right(&n.to_string(), q, 11.5, 600, col);
+        }
+        let col = if waits {
+            c.warn
+        } else if a.phase == Phase::Failed {
+            c.bad
+        } else {
+            c.dim
+        };
+        ui.text(doing(a.phase), below, 11.5, 400, col);
+    });
+    f.gap(16.0);
 }
 /// Colour for an agent or service phase.
 pub fn phase_color(c: &Palette, p: Phase) -> Color {
@@ -1873,6 +1931,41 @@ mod tests {
         assert!(matches!(whole(&st, Island::Pill, 0), Some((_, Act::Agent(id))) if id == "a"));
     }
 
+    #[test]
+    fn agents_with_a_pill_of_their_own_are_told_about_once_and_always() {
+        use super::*;
+        let gfx = smooth_compose::Gfx::fonts().unwrap();
+        let mut st = State::new(Default::default(), plain());
+        let theirs = |id: &str, phase, by| Agent { id: id.into(), title: id.into(), project: String::new(), run: String::new(), phase, by, within: vec![] };
+        let ours = |id: &str, phase| smooth_core::sessions::Agent {
+            phase,
+            title: format!("{id} with a title"),
+            ..smooth_core::sessions::agents(&[smooth_core::sessions::Row { id: id.into(), ..Default::default() }]).remove(0)
+        };
+        (st.cfg.alerts.agents, st.cfg.alerts.opencode) = (smooth_core::config::Agents::All, smooth_core::config::Agents::All);
+        st.agents = Some(vec![theirs("a", Phase::Question, Maker::T3)]);
+        st.sessions = Some(vec![ours("a", Phase::Question)]);
+        assert!(st.pill_rest() == Pill::Agents, "there is no other place for them");
+
+        st.cfg.bar.put(Island::Agents, Some(smooth_core::config::Zone::Right));
+        assert!(st.agents_apart() && st.pill_rest() == Pill::Idle);
+        let act = |st: &State| whole(st, Island::Agents, 0).unwrap();
+        assert!(matches!(act(&st), (label, Act::Agent(id)) if id == "a" && label.contains("a with a title")), "the only one");
+        // One the island does not know is still told about in the middle.
+        st.agents.as_mut().unwrap().push(theirs("open", Phase::Working, Maker::OpenCode));
+        assert!(st.busy_agents().iter().map(|a| a.id.as_str()).eq(["open"]));
+
+        let wide = |st: &State| size(st, &gfx, crate::ui::tests::screen(1080.0), Island::Agents).0;
+        let one = wide(&st);
+        st.sessions.as_mut().unwrap().extend([ours("b", Phase::Working), ours("c", Phase::Approval)]);
+        assert!(matches!(act(&st), (label, Act::Toggle(What::Widget(Island::Agents))) if label.contains("c with")), "several, and permission first");
+        assert_eq!(wide(&st), one, "the apps stay where they are");
+        st.sessions = None;
+        assert!(wide(&st) == H && matches!(act(&st).1, Act::Toggle(What::Widget(Island::Agents))));
+
+        st.cfg.bar.edge = Edge::Left;
+        assert!(!st.agents_apart() && st.pill_rest() == Pill::Agents);
+    }
     #[test]
     fn the_pill_keeps_its_width_while_the_volume_is_turned() {
         use super::*;

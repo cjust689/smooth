@@ -96,8 +96,8 @@ choice!(
     DiskShows { Free, Activity }
 );
 choice!(
-    /// How much of the agents island the bar shows: service names with dots, or only dots.
-    AgentsShows { Names, Dots }
+    /// What the agents island is like: a pill of its own with the agent that matters most, or all services, by name or only as dots.
+    AgentsShows { Pill, Names, Dots }
 );
 choice!(
     /// What the island of the graphics card tells.
@@ -1196,7 +1196,7 @@ impl Default for Bar {
             peek: false,
             meters: Meters::Full,
             disk: DiskShows::Free,
-            agents: AgentsShows::Names,
+            agents: AgentsShows::Pill,
             standalone_agents: true,
             drive: String::new(),
             adapter: String::new(),

@@ -1996,7 +1996,8 @@ impl App {
             Msg::Sessions(now) => {
                 if st.cfg.reads_sessions() && st.sessions != now {
                     st.sessions = now;
-                    self.dirty |= topic::SESSIONS;
+                    // The pill in the middle leaves out those that have one of their own.
+                    self.dirty |= topic::SESSIONS | topic::PILL;
                 }
             }
             Msg::Wallpaper(small, accent, blurred) => {

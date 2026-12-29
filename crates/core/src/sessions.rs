@@ -364,6 +364,34 @@ fn within(updated_at: i64, now: i64, window: i64) -> bool {
     updated_at == 0 || now <= 0 || now.saturating_sub(updated_at) <= window
 }
 
+/// What stands for all agents where there is room for one: the one that matters most, and how many wait and work.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lead<'a> {
+    pub agent: Option<&'a Agent>,
+    pub waiting: usize,
+    pub working: usize,
+}
+impl Lead<'_> {
+    pub fn active(&self) -> usize {
+        self.waiting + self.working
+    }
+}
+/// One that waits comes before those at work. What has ended lately is only told about when nobody does either.
+pub fn lead(agents: &[Agent], now: i64) -> Lead<'_> {
+    let told = |a: &&Agent| match a.phase {
+        Phase::Failed => within(a.updated_at, now, RECENT_FAILED),
+        Phase::Done => within(a.updated_at, now, RECENT_DONE),
+        p => p.active(),
+    };
+    // Those at work write all the time. By their time they would take turns, by their id the same one stays.
+    let agent = agents.iter().filter(told).min_by(|a, b| {
+        let same = || if a.phase.active() { a.id.cmp(&b.id) } else { b.updated_at.cmp(&a.updated_at) };
+        b.phase.rank().cmp(&a.phase.rank()).then_with(same)
+    });
+    let count = |f: fn(Phase) -> bool| agents.iter().filter(|a| f(a.phase)).count();
+    Lead { agent, waiting: count(Phase::waits), working: count(|p| p == Phase::Working) }
+}
+
 /// Status of the four main services (Claude, OpenAI, Gemini, Copilot) plus any other active or recent provider.
 pub fn summary(agents: &[Agent], now: i64) -> Vec<ServiceStatus> {
     let mut out: Vec<ServiceStatus> = Service::CORE.into_iter().map(|s| ServiceStatus { service: s, label: s.name().into(), phase: Phase::Idle, working: 0, waiting: 0, failed: 0, done: 0 }).collect();
@@ -1075,6 +1103,23 @@ mod tests {
         assert_eq!(one(Row { request: "user_input".into(), ..row("a", "running") }), Phase::Question);
         assert_eq!(one(Row { request: "command".into(), ..row("a", "running") }), Phase::Approval);
         assert_eq!(one(Row { request: "auth_refresh".into(), ..row("a", "running") }), Phase::Working);
+    }
+    #[test]
+    fn one_agent_stands_for_all_and_does_not_take_turns() {
+        let one = |id: &str, phase, updated_at| Agent { id: id.into(), phase, updated_at, ..agents(&[row(id, "")]).remove(0) };
+        let tell = |all: &[Agent]| {
+            let l = lead(all, 10_000);
+            (l.agent.map(|a| a.id.clone()).unwrap_or_default(), l.waiting, l.working)
+        };
+        let mut all = vec![one("old", Phase::Done, 9_000), one("new", Phase::Done, 9_900), one("ages", Phase::Failed, 1_000), one("idle", Phase::Idle, 9_999)];
+        assert_eq!(tell(&all), ("new".into(), 0, 0), "what ended last, but not ages ago");
+        all.extend([one("b", Phase::Working, 9_999), one("a", Phase::Working, 9_000)]);
+        assert_eq!(tell(&all), ("a".into(), 0, 2));
+        all[4].updated_at = 1;
+        assert_eq!(tell(&all).0, "a", "whoever wrote last");
+        all.push(one("z", Phase::Question, 1));
+        assert_eq!(tell(&all), ("z".into(), 1, 2));
+        assert_eq!(tell(&[]), (String::new(), 0, 0));
     }
     #[test]
     fn it_is_not_done_while_something_goes_on() {

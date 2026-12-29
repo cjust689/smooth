@@ -664,6 +664,10 @@ fn visible_services(st: &State, now: i64) -> Vec<ServiceStatus> {
     if st.agents_compact {
         sum.retain(|s| s.phase != Phase::Idle || !visible_for(all, s, now).is_empty());
     }
+    if st.agents_apart() {
+        // The one the pill tells about is the first to be seen.
+        sum.sort_by_key(|s| std::cmp::Reverse(s.phase.rank()));
+    }
     sum
 }
 
@@ -718,6 +722,13 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
     ui.out.body = Some((a, agents_height(st)));
 }
 
+/// What leads to an agent.
+pub fn reach(a: &Agent) -> Act {
+    match &a.source {
+        Source::T3Code => Act::Agent(a.id.clone()),
+        Source::Standalone { tool, pid } => Act::FocusAgent { pid: *pid, tool: tool.clone() },
+    }
+}
 fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: i64) {
     let c = ui.c;
     ui.card(r);
@@ -746,12 +757,8 @@ fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: 
         let rh = agent_row_height(a);
         let has_detail = rh > AGENT_ROW;
         let row = q.cut_top(rh).inset(0.0, 2.0);
-        let act = match &a.source {
-            Source::T3Code => Act::Agent(a.id.clone()),
-            Source::Standalone { tool, pid } => Act::FocusAgent { pid: *pid, tool: tool.clone() },
-        };
         let label = format!("{}: {}", a.title, doing(a.phase));
-        ui.spot(row, &label, 10.0, act);
+        ui.spot(row, &label, 10.0, reach(a));
         let mut inner = row.inset(6.0, 3.0);
         let d = inner.cut_left(14.0);
         ui.p.circle(d.cx(), d.y + 10.0, 3.2, phase_color(&c, a.phase));

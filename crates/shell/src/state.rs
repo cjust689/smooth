@@ -4,7 +4,7 @@ use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::calendars::{self, Day};
 use smooth_core::color::{Color, Contrast, Palette};
-use smooth_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, Config, Corner, DateShows, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
+use smooth_core::config::{Agents, AgentsShows, Animations, AppsOn, AtRest, Border, Calendar, Config, Corner, DateShows, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -1470,9 +1470,15 @@ impl State {
     pub fn program(&self, a: &Agent) -> Option<&os::apps::App> {
         self.app_by(a.by).or_else(|| self.app(self.owner.get(&self.window(a)?.hwnd)?))
     }
-    /// The agents that wait for the user, and those at work, if that is of interest.
+    /// Whether the agents have a pill of their own. An upright bar has no room for a second one.
+    pub fn agents_apart(&self) -> bool {
+        let bar = &self.cfg.bar;
+        bar.agents == AgentsShows::Pill && !bar.edge.upright() && bar.zone(Island::Agents).is_some()
+    }
+    /// The agents that wait for the user, and those at work, if that is of interest. Without those that are in a pill of their own.
     pub fn all_agents(&self) -> [Vec<&Agent>; 2] {
-        let all = || self.agents.iter().flatten();
+        let apart = |a: &&Agent| self.agents_apart() && self.sessions.iter().flatten().any(|s| s.id == a.id);
+        let all = || self.agents.iter().flatten().filter(|a| !apart(a));
         let working = all().filter(|a| a.phase == Phase::Working && self.cfg.alerts.of(a.by) == Agents::All);
         [all().filter(|a| a.phase.waits()).collect(), working.collect()]
     }

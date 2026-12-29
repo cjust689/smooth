@@ -401,6 +401,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.t3_mini = true;
             What::Widget(Island::Agents)
         }
+        "agents-pill" | "agents-pill-work" | "agents-pill-quiet" => {
+            st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Agents, Island::Apps];
+            st.cfg.bar.agents = AgentsShows::Pill;
+            st.code = None;
+            match name {
+                "agents-pill-work" => st.sessions.iter_mut().for_each(|all| all.retain(|a| !a.phase.waits())),
+                "agents-pill-quiet" => st.sessions = None,
+                _ => {}
+            }
+            return Some(vec![]);
+        }
         "agents-bar" | "agents-dots" => {
             st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::Agents];
             st.cfg.bar.agents = if name == "agents-dots" { AgentsShows::Dots } else { AgentsShows::Names };
