@@ -172,6 +172,7 @@ const OWN: &str = "events.json";
 const STASH: &str = "stash.json";
 const SCREEN: &str = "screen.json";
 const HABITS: &str = "habits.json";
+const LIFE: &str = "life.json";
 
 /// Where the agents of a program come from.
 #[derive(Default)]
@@ -194,6 +195,7 @@ pub struct Unsaved {
     pub stash: bool,
     pub screen: bool,
     pub habits: bool,
+    pub life: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -416,6 +418,10 @@ pub struct App {
     apps_again: Vec<u64>,
     /// When the settings file was written that we know.
     config_at: Option<SystemTime>,
+    /// When `life.json` was last written (for live sync with T3 Code / agents).
+    life_at: Option<SystemTime>,
+    /// Cooldown state for gentle Life Status pill reminders.
+    life_nudges: smooth_core::life::NudgeState,
     devices: Devices,
     /// About updates, from one run to the next.
     memory: Memory,
@@ -451,6 +457,7 @@ impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
         let config_at = written(&file(CONFIG));
+        let life_at = written(&file(LIFE));
         let cfg = Config::load(&file(CONFIG));
         let look = util::system_look();
         win::register()?;
@@ -466,6 +473,7 @@ impl App {
         st.stash.most = Some(st.cfg.feeds.remember);
         st.screen = store::load(&file(SCREEN));
         st.habits = store::load(&file(HABITS));
+        st.life = smooth_core::life::LifeData::load(&file(LIFE));
         st.contrast = util::contrast();
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
@@ -585,6 +593,8 @@ impl App {
             apps_at: None,
             apps_again: vec![],
             config_at,
+            life_at,
+            life_nudges: Default::default(),
             devices: Devices { watched: false, fresh: false, next: Instant::now() },
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
@@ -928,9 +938,11 @@ impl App {
                 let was = std::mem::replace(&mut self.st.now, util::local_now());
                 let was_day = was.div_euclid(86_400);
                 self.remind(was);
+                self.remind_life();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 if self.st.now.div_euclid(86_400) != was_day {
-                    self.dirty |= topic::GITHUB;
+                    self.st.life_day = 0;
+                    self.dirty |= topic::GITHUB | topic::LIFE;
                     if !self.st.cfg.feeds.github.is_empty() {
                         self.later(Tick::Github, 0);
                     }
@@ -2962,6 +2974,9 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
+            What::Widget(Island::Life) => {
+                self.st.life_day = 0;
+            }
             What::Widget(i) if i.meter() => {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
@@ -3710,6 +3725,37 @@ impl App {
         let _ = unsafe { windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK) };
         self.say_long(&title, when.trim_end(), To::Event(link));
     }
+    /// Gentle, non-intrusive Life Status pill reminders (hydration, meds, movement, due follow-ups).
+    fn remind_life(&mut self) {
+        if self.st.cfg.bar.zone(Island::Life).is_none() || self.st.cfg.alerts.do_not_disturb || self.shared() {
+            return;
+        }
+        if self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) {
+            return;
+        }
+        let Some(rem) = self.st.life.next_reminder(&self.st.cfg.life, self.st.now, &mut self.life_nudges) else {
+            return;
+        };
+        use smooth_core::life::LifeReminder;
+        let (title, body, habit) = match rem {
+            LifeReminder::Water { count, target } => {
+                (tr("Time for water").to_string(), tr("{} of {} glasses today").replacen("{}", &count.to_string(), 1).replacen("{}", &target.to_string(), 1), Some("water".to_string()))
+            }
+            LifeReminder::Meds { first_id, missing } => (tr("Daily check-in").to_string(), tr("Still open: {}").replace("{}", &missing.join(", ")), Some(first_id)),
+            LifeReminder::Move { first_id } => (tr("Step outside").to_string(), tr("No walk, outside time or workout logged yet").to_string(), Some(first_id)),
+            LifeReminder::FollowUps { count, who, subject } => {
+                let body = if count > 1 {
+                    format!("{who} (+{} more)", count - 1)
+                } else if subject.is_empty() {
+                    who
+                } else {
+                    format!("{who} · {subject}")
+                };
+                (tr("Follow-up due").to_string(), body, None)
+            }
+        };
+        self.say_long(&title, &body, To::Life(habit));
+    }
     /// Say something that somebody who has just left the desk should still find.
     fn say_long(&mut self, title: &str, body: &str, to: To) {
         self.say(title, body);
@@ -3908,6 +3954,7 @@ impl App {
     /// Take over what somebody else wrote into the settings file, and leave the file as it is. What was changed in the program
     /// and is not written yet comes first.
     fn reread(&mut self) {
+        self.reread_life();
         let path = file(CONFIG);
         if self.unsaved.config || written(&path) == self.config_at {
             return;
@@ -3923,6 +3970,27 @@ impl App {
         if let Some(c) = Config::changed(&text) {
             self.set(|now| *now = c);
             self.unsaved.config = false;
+        }
+    }
+    /// Live-reload `life.json` whenever an external tool (such as `smooth-life` or a T3 Code agent) updates it.
+    fn reread_life(&mut self) {
+        let path = file(LIFE);
+        if self.unsaved.life || written(&path) == self.life_at {
+            return;
+        }
+        self.writer.finish();
+        let at = written(&path);
+        if at.is_none() || at == self.life_at {
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { return self.after(Tick::Reread, 1000) };
+        if let Ok(mut parsed) = serde_json::from_str::<smooth_core::life::LifeData>(&text) {
+            parsed.ensure_defaults();
+            self.life_at = at;
+            if parsed != self.st.life {
+                self.st.life = parsed;
+                self.dirty |= topic::LIFE;
+            }
         }
     }
 
@@ -3948,6 +4016,9 @@ impl App {
         if u.habits {
             ok &= to.save(file(HABITS), &st.habits).is_ok();
         }
+        if u.life {
+            ok &= to.save(file(LIFE), &st.life).is_ok();
+        }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
             self.unsaved = u;
@@ -3964,6 +4035,7 @@ impl App {
             Some(STASH) => u.stash = true,
             Some(SCREEN) => u.screen = true,
             Some(HABITS) => u.habits = true,
+            Some(LIFE) => u.life = true,
             _ => return,
         }
         self.after(Tick::Save, 30_000);

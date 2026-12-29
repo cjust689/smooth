@@ -327,6 +327,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Agents => tr("Agents"),
         Island::Github => "GitHub",
         Island::Steam => "Steam",
+        Island::Life => tr("Life Status"),
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
@@ -395,6 +396,12 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.desktops",
             "bar.agents",
             "bar.standalone_agents",
+            "life.reminders",
+            "life.water_interval_minutes",
+            "life.meds_hour",
+            "life.move_hour",
+            "life.wake_hour",
+            "life.sleep_hour",
             "bar.tray_arrow",
             "status.seconds",
             "status.date",
@@ -814,6 +821,17 @@ fn islands(l: &mut List) {
         if i == Island::Agents && now.is_some() {
             l.pick(tr("On the agents island"), "", picks!(cfg.bar.agents, bar.agents; tr("Pill") => AgentsShows::Pill, tr("Names too") => AgentsShows::Names, tr("Only dots") => AgentsShows::Dots));
             l.toggle(tr("Outside T3 Code"), tr("Also watch standalone Claude, Codex, Gemini and Copilot sessions"), cfg.bar.standalone_agents, |c| c.bar.standalone_agents ^= true);
+        }
+        if i == Island::Life && now.is_some() {
+            l.toggle(tr("Gentle reminders"), tr("Nudge in the pill for hydration, meds, movement and due follow-ups"), cfg.life.reminders, |c| c.life.reminders ^= true);
+            if cfg.life.reminders {
+                let water_sub = if cfg.life.water_interval_minutes == 0 { String::new() } else { tr("Every {} min while behind on water").replace("{}", &cfg.life.water_interval_minutes.to_string()) };
+                l.pick(tr("Hydration reminder"), &water_sub, picks!(cfg.life.water_interval_minutes, life.water_interval_minutes; tr("Off") => 0, "60" => 60, "90" => 90, "120" => 120));
+                l.pick(tr("Meds & vitamins check"), tr("Gentle nudge if still unchecked"), picks!(cfg.life.meds_hour, life.meds_hour; "8:00" => 8, "9:00" => 9, "10:00" => 10, "12:00" => 12));
+                l.pick(tr("Movement nudge"), tr("Afternoon reminder to stretch, walk or get outside"), picks!(cfg.life.move_hour, life.move_hour; "13:00" => 13, "15:00" => 15, "17:00" => 17));
+            }
+            let path = smooth_platform::util::data_dir().join("life.json").to_string_lossy().into_owned();
+            l.button(tr("Open life.json"), tr("Shared file for T3 Code and agents"), tr("Open"), Act::Url(path));
         }
         if i == Island::Desktops && now.is_some() {
             l.pick(tr("On the desktops island"), "", picks!(cfg.bar.desktops, bar.desktops; tr("Dots") => Desks::Dots, tr("Numbers") => Desks::Numbers));

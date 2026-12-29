@@ -56,6 +56,7 @@ pub mod topic {
     pub const ADDONS: u32 = 1 << 31;
     pub const SESSIONS: u32 = ADDONS;
     pub const STEAM: u32 = ADDONS;
+    pub const LIFE: u32 = ADDONS;
     pub const PIN: u32 = ADDONS;
     pub const ALL: u32 = u32::MAX;
 }
@@ -117,6 +118,8 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(I::Github) => GITHUB | PIN,
         What::Island(I::Steam) => STEAM | ICONS,
         What::Widget(I::Steam) => STEAM | ICONS | EDIT | VIEW | PIN,
+        What::Island(I::Life) => LIFE | CLOCK,
+        What::Widget(I::Life) => LIFE | CLOCK | EDIT | VIEW | PIN,
         What::Island(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW | PIN,
         What::Island(I::Wallpaper) => WALL | ICONS,
@@ -201,6 +204,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Island(i) => (format!("{i:?}"), String::new()),
         What::Note => (st.toast.as_ref().map_or(String::new(), |t| format!("note{}{}", t.note.id, t.note.title)), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
+        What::Widget(I::Life) => ("life".into(), format!("{:?}", st.life_tab)),
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.

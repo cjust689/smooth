@@ -1299,6 +1299,11 @@ impl App {
             What::Clips => Some(Field::Clips),
             What::Settings(_) => Some(Field::Find),
             What::Widget(smooth_core::config::Island::Steam) => Some(Field::SteamFilter),
+            What::Widget(smooth_core::config::Island::Life) => match self.st.life_tab {
+                LifeTab::Today => None,
+                LifeTab::Tasks => Some(Field::LifeTask),
+                LifeTab::FollowUps => Some(Field::LifeFollowUp),
+            },
             _ => None,
         }
     }
@@ -1493,7 +1498,7 @@ impl App {
             VK_ESCAPE if self.st.peek && self.panel() == Some(&What::Clips) => return self.peek(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Find | Field::SteamFilter) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Find | Field::SteamFilter | Field::LifeTask | Field::LifeFollowUp) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);

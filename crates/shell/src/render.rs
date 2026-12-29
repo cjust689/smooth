@@ -431,6 +431,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.steam_mini = true;
             What::Widget(Island::Steam)
         }
+        "life-bar" => {
+            st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Life, Island::Apps];
+            st.code = None;
+            return Some(vec![]);
+        }
+        "life" => {
+            st.life_tab = LifeTab::Today;
+            What::Widget(Island::Life)
+        }
+        "life-tasks" => {
+            st.life_tab = LifeTab::Tasks;
+            What::Widget(Island::Life)
+        }
+        "life-followups" => {
+            st.life_tab = LifeTab::FollowUps;
+            What::Widget(Island::Life)
+        }
         "wifi-password" => {
             st.drafts.insert(Field::WifiPassword, TextBox::new("correct horse battery"));
             (st.field, st.wifi_show) = (Some(Field::WifiPassword), true);
@@ -1317,6 +1334,33 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         api_error: None,
     };
     st.cfg.steam.pinned_chats = vec![account_to_steam64(101), account_to_steam64(102)];
+    for offset in 1..=5 {
+        let d = day.add(-offset);
+        let ts = d.at(13 * 60);
+        st.life.set_habit(d, "water", if offset == 2 { 6 } else { 8 }, ts);
+        st.life.set_habit(d, "meals", 3, ts);
+        st.life.toggle_habit(d, "meds", ts);
+        st.life.toggle_habit(d, "vitamins", ts);
+        if offset % 2 == 1 {
+            st.life.toggle_habit(d, "workout", ts);
+        }
+        st.life.toggle_habit(d, "outside", ts);
+        if offset <= 3 {
+            st.life.toggle_habit(d, "walk", ts);
+        }
+    }
+    st.life.set_habit(day, "water", 5, st.now - 1800);
+    st.life.set_habit(day, "meals", 2, st.now - 3600);
+    st.life.toggle_habit(day, "meds", st.now - 14_400);
+    st.life.toggle_habit(day, "vitamins", st.now - 14_400);
+    st.life.toggle_habit(day, "workout", st.now - 7200);
+    st.life.add_project("Smooth Life Status", "Polish 7-day streak & agent CLI", Some("t3-claude-1".into()), st.now - 900);
+    st.life.add_project("Atlas Video Studio", "Finalize PR #46 media checks", None, st.now - 3600);
+    st.life.add_task("!Verify Life Status dark & light renders #p1 @today", day, st.now - 600, "agent");
+    st.life.add_task("Order more vitamin D3", day, st.now - 1800, "");
+    st.life.add_task("Review PR #46 release notes #p2 @tomorrow", day, st.now - 3200, "t3");
+    st.life.add_followup("Intel Support - Confirm RMA shipping label (support@intel.com) @today", day, st.now - 5000, "");
+    st.life.add_followup("Taylor - Send updated trip reel preview (taylor@example.com) @tomorrow", day, st.now - 2400, "agent");
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {
             st.screen.add(day.add(-d), a, 900 * (5 - i as i64) + d * 700);

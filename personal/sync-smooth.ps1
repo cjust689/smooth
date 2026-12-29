@@ -92,13 +92,22 @@ try {
     }
 
     if ($useRelease) {
-        Write-Host "Building smooth-shell (--release)..."
-        cargo build -p smooth-shell --release
+        Write-Host "Building smooth-shell and smooth-life (--release)..."
+        cargo build -p smooth-shell -p smooth-life --release
     } else {
-        Write-Host "Building smooth-shell (--profile fast)..."
-        cargo build -p smooth-shell --profile fast
+        Write-Host "Building smooth-shell and smooth-life (--profile fast)..."
+        cargo build -p smooth-shell -p smooth-life --profile fast
     }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    $lifeExe = Join-Path $repoRoot "target\$profileDir\smooth-life.exe"
+    if (Test-Path $lifeExe) {
+        $t3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $env:USERPROFILE ".t3" }
+        $t3Bin = Join-Path $t3Home "bin"
+        New-Item -ItemType Directory -Force -Path $t3Bin | Out-Null
+        Copy-Item -Path $lifeExe -Destination (Join-Path $t3Bin "smooth-life.exe") -Force
+        Write-Host "Synced smooth-life CLI -> $t3Bin\smooth-life.exe"
+    }
 
     if ($NoLaunch) {
         Write-Host "Build complete: $targetExe"

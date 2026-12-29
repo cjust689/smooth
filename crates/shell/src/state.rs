@@ -12,6 +12,7 @@ use smooth_core::habits::Habits;
 use smooth_core::i18n::{self, tr};
 use smooth_core::ics::Event;
 use smooth_core::jumps::Group;
+use smooth_core::life::LifeData;
 use smooth_core::lyrics::{self, Line};
 use smooth_core::release::{Release, Version};
 use smooth_core::start::{Folder, StartPins, Tile};
@@ -165,6 +166,14 @@ pub enum Tab {
     Lyrics,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LifeTab {
+    #[default]
+    Today,
+    Tasks,
+    FollowUps,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
@@ -190,6 +199,10 @@ pub enum Field {
     SteamFilter,
     /// Optional Steam Web API key in settings.
     SteamKey,
+    /// Quick-add task or project inside the Life Status widget.
+    LifeTask,
+    /// Quick-add follow-up inside the Life Status widget.
+    LifeFollowUp,
     /// The search in the settings.
     Find,
 }
@@ -357,6 +370,37 @@ pub enum Act {
     ToggleSteamCompact,
     /// Refresh Steam friends and presence immediately.
     RefreshSteam,
+    /// Switch tab inside the Life Status panel.
+    LifeTab(LifeTab),
+    /// Select a day offset (`-6..=0`) in the Life Status 7-day history strip.
+    LifeDay(i64),
+    /// Step a counter habit (e.g. water +1/-1, meals +1/-1) or complete a nudged habit.
+    LifeStep {
+        id: String,
+        delta: i16,
+    },
+    /// Toggle a daily check-off habit (meds, vitamins, workout, outside, walk).
+    LifeToggleHabit(String),
+    /// Toggle a Life Status task done/open.
+    LifeToggleTask(String),
+    /// Delete a Life Status task.
+    LifeDeleteTask(String),
+    /// Remove all completed tasks in Life Status.
+    LifeClearDoneTasks,
+    /// Close or reopen a project in Life Status.
+    LifeToggleProject(String),
+    /// Delete a project in Life Status.
+    LifeDeleteProject(String),
+    /// Toggle showing closed projects in Life Status.
+    LifeShowClosedProjects,
+    /// Toggle a follow-up done/open.
+    LifeToggleFollowUp(String),
+    /// Push a follow-up due date forward by 1 day.
+    LifeSnoozeFollowUp(String),
+    /// Delete a follow-up.
+    LifeDeleteFollowUp(String),
+    /// Remove all completed follow-ups.
+    LifeClearDoneFollowUps,
     NoteDismiss(u32),
     NotesDismiss(Vec<u32>),
     /// Show all notifications of a sender, or only the newest again.
@@ -521,6 +565,8 @@ pub enum To {
     Timer(bool),
     /// Something in the calendar, with the address if it is a video call.
     Event(Option<String>),
+    /// A gentle Life Status reminder; optional habit id enables 1-click logging in the pill.
+    Life(Option<String>),
 }
 
 /// What is known about new versions.
@@ -772,6 +818,10 @@ pub struct State {
     pub steam: SteamState,
     pub steam_compact: bool,
     pub steam_mini: bool,
+    pub life: LifeData,
+    pub life_tab: LifeTab,
+    pub life_day: i64,
+    pub life_show_closed: bool,
     pub update: Update,
     /// A small picture of the desktop of each screen.
     pub desktops: std::collections::HashMap<isize, Rc<Bitmap>>,
@@ -983,6 +1033,10 @@ impl State {
             steam: SteamState::default(),
             steam_compact: false,
             steam_mini: false,
+            life: LifeData::default(),
+            life_tab: LifeTab::Today,
+            life_day: 0,
+            life_show_closed: false,
             update: Update::default(),
             desktops: Default::default(),
             desks: Default::default(),

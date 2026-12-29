@@ -21,6 +21,7 @@ This branch is Smooth with add-ons of its own, and tracks personal tooling that 
 | `Agents` island and panel: Claude, Codex, Gemini, Copilot, VS Code and Antigravity, also outside T3 Code | `sessions.rs` in `core` and `platform`, `agents_panel` in `views/widgets.rs` |
 | The agents as a pill of their own (`bar.agents = "pill"`, or `names` / `dots`): the one that matters most, orange when it waits, never covered by music. A result stays until T3 Code notes that it was looked at (`lastVisitedAt`), and the panel is sorted by need. The pill in the middle then leaves them out | `lead`, `by_need` and `Agent::news` in `core/sessions.rs`, `agents_apart` in `state.rs`, `agents` in `views/bar.rs` |
 | `Steam` island and panel | `steam.rs` in `core` and `platform`, `steam_panel` in `views/widgets.rs` |
+| `Life Status` island, pinnable panel, gentle pill reminders, and `smooth-life` CLI (`life.json` live-reloaded for T3 & agents) | `life.rs` in `core`, `life_panel` in `views/widgets.rs`, `crates/life-cli` |
 | Panels pinned on top of other windows | `Slot::Pinned` in `overlay.rs`, `pin_widget` and its neighbours in `app.rs` |
 | `Compact T3` and `Compact Chat`, windows beside the others | `sidecar` in `app.rs` |
 | The list of agents behind the pill | `Menu::Agents`, the same as in pull request 1174 |
