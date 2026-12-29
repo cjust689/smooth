@@ -176,7 +176,7 @@ fn main() {
                 let all = sessions::read_all(true).unwrap_or_default();
                 println!("{} agents", all.len());
                 for a in &all {
-                    println!("  [{:?}/{}] {:?} ({}) {} — {}", a.service, a.provider, a.phase, a.source_name(), a.project, a.title);
+                    println!("  [{:?}/{}] {:?} seen={:?} ({}) {}: {}", a.service, a.provider, a.phase, a.seen, a.source_name(), a.project, a.title);
                 }
             }
             _ => println!("unknown"),

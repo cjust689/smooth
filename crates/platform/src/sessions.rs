@@ -44,7 +44,10 @@ SELECT t.thread_id, t.title,
       json_extract(p.payload_json, '$.resumeCursor.threadId'),
       p.provider_session_id
     ) FROM orchestration_v2_projection_provider_threads p
-    WHERE p.provider_thread_id = t.active_provider_thread_id)
+    WHERE p.provider_thread_id = t.active_provider_thread_id),
+  CASE WHEN json_extract(t.payload_json, '$.lastVisitedAt') IS NULL THEN ''
+    ELSE MAX(json_extract(t.payload_json, '$.lastVisitedAt'), COALESCE(json_extract(t.payload_json, '$.settledAt'), '')) >= COALESCE(r.completed_at, '')
+      OR COALESCE(json_extract(t.payload_json, '$.snoozedUntil'), '') > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END
 FROM orchestration_v2_projection_threads t
 LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
   SELECT l.run_id FROM orchestration_v2_projection_runs l
@@ -74,7 +77,7 @@ pub fn read(root: &Path) -> Option<Vec<Row>> {
     let drivers = provider_drivers(root);
     let rows = Db::open(&database(root))?.rows(THREADS, 2)?;
     let row = |v: Vec<String>| {
-        let [id, title, project, parent, run, status, queued, request, request_payload, preview, background, provider, updated, session_id] = <[String; 14]>::try_from(v).ok()?;
+        let [id, title, project, parent, run, status, queued, request, request_payload, preview, background, provider, updated, session_id, seen] = <[String; 15]>::try_from(v).ok()?;
         let provider = drivers.get(&provider).cloned().unwrap_or(provider);
         Some(Row {
             id,
@@ -91,6 +94,7 @@ pub fn read(root: &Path) -> Option<Vec<Row>> {
             provider,
             updated_at: sessions::parse_timestamp(&updated),
             session_id,
+            seen: (!seen.is_empty()).then(|| seen == "1"),
         })
     };
     rows.into_iter().map(row).collect()

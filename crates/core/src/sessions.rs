@@ -116,6 +116,8 @@ pub struct Row {
     pub updated_at: i64,
     /// Underlying provider session id, used to avoid counting the same session twice.
     pub session_id: String,
+    /// Whether the user has looked at what the last run has come to, or has put it away. `None` when nobody knows.
+    pub seen: Option<bool>,
 }
 
 impl Phase {
@@ -149,9 +151,20 @@ pub struct Agent {
     pub source: Source,
     /// Last activity time in Unix seconds, or 0 when unknown.
     pub updated_at: i64,
+    /// Whether the user has looked at the result, if that is known.
+    pub seen: Option<bool>,
 }
 
 impl Agent {
+    /// Whether it has ended and the user may not know yet. T3 Code notes who was looked at, of the others only the time tells.
+    pub fn news(&self, now: i64) -> bool {
+        let time = match self.phase {
+            Phase::Failed => RECENT_FAILED,
+            Phase::Done => RECENT_DONE,
+            _ => return false,
+        };
+        self.seen.map_or_else(|| within(self.updated_at, now, time), |seen| !seen)
+    }
     pub fn is_t3(&self) -> bool {
         matches!(self.source, Source::T3Code)
     }
@@ -292,6 +305,7 @@ pub fn agents(rows: &[Row]) -> Vec<Agent> {
                 provider: provider_label(&r.provider, service),
                 source: Source::T3Code,
                 updated_at: r.updated_at,
+                seen: r.seen,
             }
         })
         .collect();
@@ -364,32 +378,49 @@ fn within(updated_at: i64, now: i64, window: i64) -> bool {
     updated_at == 0 || now <= 0 || now.saturating_sub(updated_at) <= window
 }
 
-/// What stands for all agents where there is room for one: the one that matters most, and how many wait and work.
+/// What stands for all agents where there is room for one: the one that matters most, and how many there are of each kind.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lead<'a> {
     pub agent: Option<&'a Agent>,
     pub waiting: usize,
     pub working: usize,
+    pub failed: usize,
+    pub done: usize,
 }
 impl Lead<'_> {
-    pub fn active(&self) -> usize {
-        self.waiting + self.working
+    pub fn all(&self) -> usize {
+        self.waiting + self.working + self.failed + self.done
     }
 }
-/// One that waits comes before those at work. What has ended lately is only told about when nobody does either.
+/// One that waits comes before those at work, and those before what has ended and is still news.
 pub fn lead(agents: &[Agent], now: i64) -> Lead<'_> {
-    let told = |a: &&Agent| match a.phase {
-        Phase::Failed => within(a.updated_at, now, RECENT_FAILED),
-        Phase::Done => within(a.updated_at, now, RECENT_DONE),
-        p => p.active(),
-    };
+    let told = |a: &&Agent| a.phase.active() || a.news(now);
     // Those at work write all the time. By their time they would take turns, by their id the same one stays.
     let agent = agents.iter().filter(told).min_by(|a, b| {
         let same = || if a.phase.active() { a.id.cmp(&b.id) } else { b.updated_at.cmp(&a.updated_at) };
         b.phase.rank().cmp(&a.phase.rank()).then_with(same)
     });
-    let count = |f: fn(Phase) -> bool| agents.iter().filter(|a| f(a.phase)).count();
-    Lead { agent, waiting: count(Phase::waits), working: count(|p| p == Phase::Working) }
+    let count = |f: fn(Phase) -> bool| agents.iter().filter(told).filter(|a| f(a.phase)).count();
+    Lead { agent, waiting: count(Phase::waits), working: count(|p| p == Phase::Working), failed: count(|p| p == Phase::Failed), done: count(|p| p == Phase::Done) }
+}
+/// The agents by what they need: those that wait, those at work, what has ended and is still news, and what is no news any
+/// more. What ended last comes first.
+pub fn by_need(agents: &[Agent], now: i64) -> [Vec<&Agent>; 4] {
+    let mut out = [const { vec![] }; 4];
+    for a in agents {
+        let to = match a.phase {
+            p if p.waits() => 0,
+            Phase::Working => 1,
+            Phase::Failed | Phase::Done if a.news(now) => 2,
+            Phase::Failed | Phase::Done if within(a.updated_at, now, PANEL_RECENT) => 3,
+            _ => continue,
+        };
+        out[to].push(a);
+    }
+    for (n, all) in out.iter_mut().enumerate() {
+        all.sort_by(|a, b| if n < 2 { b.phase.rank().cmp(&a.phase.rank()).then_with(|| a.id.cmp(&b.id)) } else { b.updated_at.cmp(&a.updated_at) });
+    }
+    out
 }
 
 /// Status of the four main services (Claude, OpenAI, Gemini, Copilot) plus any other active or recent provider.
@@ -429,13 +460,13 @@ pub fn summary(agents: &[Agent], now: i64) -> Vec<ServiceStatus> {
                         st.phase = Phase::Working;
                     }
                 }
-                Phase::Failed if within(a.updated_at, now, RECENT_FAILED) => {
+                Phase::Failed if a.news(now) => {
                     st.failed += 1;
                     if !st.phase.active() {
                         st.phase = Phase::Failed;
                     }
                 }
-                Phase::Done if within(a.updated_at, now, RECENT_DONE) => {
+                Phase::Done if a.news(now) => {
                     st.done += 1;
                     if st.phase == Phase::Idle {
                         st.phase = Phase::Done;
@@ -610,6 +641,7 @@ pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: 
         title = if project.is_empty() { tool.clone() } else { project.clone() };
     }
     Some(Agent {
+        seen: None,
         id,
         title,
         project,
@@ -697,6 +729,7 @@ pub fn claude_session(jsonl: &str, fallback_id: &str, fallback_project: &str, mt
         title = if project.is_empty() { "Claude Code".into() } else { project.clone() };
     }
     Some(Agent {
+        seen: None,
         id,
         title,
         project,
@@ -797,6 +830,7 @@ pub fn copilot_session(events_jsonl: &str, workspace_yaml: &str, fallback_id: &s
         title = if project.is_empty() { "Copilot CLI".into() } else { project.clone() };
     }
     Some(Agent {
+        seen: None,
         id,
         title,
         project,
@@ -878,6 +912,7 @@ pub fn gemini_session(content: &str, fallback_id: &str, fallback_project: &str, 
         title = if project.is_empty() { "Gemini CLI".into() } else { project.clone() };
     }
     Some(Agent {
+        seen: None,
         id,
         title,
         project,
@@ -974,6 +1009,7 @@ pub fn vscode_chat_index(
         let title = entry.get("title").and_then(Value::as_str).map(short_title).filter(|t| !t.is_empty()).unwrap_or_else(|| if project.is_empty() { provider.clone() } else { project.to_string() });
         let canonical_id = id_aliases.get(uuid).cloned().unwrap_or_else(|| uuid.to_string());
         out.push(Agent {
+            seen: None,
             id: canonical_id,
             title,
             project: project.to_string(),
@@ -1063,6 +1099,7 @@ pub fn antigravity_agent(r: &AntigravityRow, now: i64, pid: u32, tool: &str) -> 
         title
     };
     Some(Agent {
+        seen: None,
         id: r.id.clone(),
         title,
         project,
@@ -1120,6 +1157,17 @@ mod tests {
         all.push(one("z", Phase::Question, 1));
         assert_eq!(tell(&all), ("z".into(), 1, 2));
         assert_eq!(tell(&[]), (String::new(), 0, 0));
+    }
+    #[test]
+    fn a_result_is_news_until_it_was_looked_at() {
+        let one = |id: &str, seen, updated_at| Agent { id: id.into(), phase: Phase::Done, updated_at, seen, ..agents(&[row(id, "")]).remove(0) };
+        let now = 100_000;
+        let all = [one("unread", Some(false), now - 9 * 3600), one("read", Some(true), now - 10), one("soon", None, now - 60), one("later", None, now - 3600), one("gone", None, 10)];
+        assert_eq!(all.iter().map(|a| a.news(now)).collect::<Vec<_>>(), [true, false, true, false, false]);
+        let l = lead(&all, now);
+        assert_eq!((l.agent.map(|a| a.id.as_str()), l.done, l.all()), (Some("soon"), 2, 2));
+        let ids = by_need(&all, now).map(|g| g.iter().map(|a| a.id.clone()).collect::<Vec<_>>().join(" "));
+        assert_eq!(ids, ["", "", "soon unread", "read later"]);
     }
     #[test]
     fn it_is_not_done_while_something_goes_on() {

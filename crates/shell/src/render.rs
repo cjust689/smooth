@@ -1245,6 +1245,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             service: sessions::Service::Claude,
             provider: "Claude".into(),
             source: sessions::Source::T3Code,
+            seen: Some(false),
             updated_at: utc - 12,
         },
         sessions::Agent {
@@ -1257,6 +1258,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             service: sessions::Service::Claude,
             provider: "Claude".into(),
             source: sessions::Source::T3Code,
+            seen: Some(false),
             updated_at: utc - 4,
         },
         sessions::Agent {
@@ -1269,6 +1271,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             service: sessions::Service::OpenAi,
             provider: "OpenAI".into(),
             source: sessions::Source::Standalone { tool: "VS Code".into(), pid: 0 },
+            seen: None,
             updated_at: utc - 8,
         },
         sessions::Agent {
@@ -1281,6 +1284,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             service: sessions::Service::Copilot,
             provider: "Copilot".into(),
             source: sessions::Source::T3Code,
+            seen: Some(false),
             updated_at: utc - 240,
         },
     ]);

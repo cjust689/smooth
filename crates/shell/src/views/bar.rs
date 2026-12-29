@@ -302,7 +302,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Agents if st.agents_apart() => {
             let l = leading(st);
             let label = l.agent.map_or(tr("Agents").into(), |a| pair(called(a), doing(a.phase)));
-            Some((label, l.agent.filter(|_| l.active() == 1).map_or(Act::Toggle(What::Widget(i)), super::widgets::reach)))
+            Some((label, l.agent.filter(|_| l.all() == 1).map_or(Act::Toggle(What::Widget(i)), super::widgets::reach)))
         }
         Island::Agents => w("Agents"),
         Island::Github => w("GitHub"),
@@ -1296,23 +1296,18 @@ fn agents(f: &mut Flow, st: &State) {
     f.gap(12.0);
     f.add(18.0, |ui, r| super::marks::draw(ui.p, &a.provider, r.center(18.0, 18.0), c.text));
     f.gap(10.0);
-    f.add((says + 8.0 + 2.0 * COUNT).min(260.0), |ui, r| {
+    f.add((says + 8.0 + 3.0 * COUNT).min(270.0), |ui, r| {
         ui.text(called(a), rect(r.x, 3.0, r.w, 18.0), 13.0, 600, c.text);
         let mut below = rect(r.x, 20.0, r.w, 16.0);
-        for (n, col) in [(l.working, c.accent), (l.waiting, c.warn)].into_iter().filter(|x| x.0 > 0 && l.active() > 1) {
+        for (n, col) in [(l.done, c.good), (l.failed, c.bad), (l.working, c.accent), (l.waiting, c.warn)].into_iter().filter(|x| x.0 > 0 && l.all() > 1) {
             let mut q = below.cut_right(COUNT);
             q.cut_left(6.0);
             let dot = q.cut_left(8.0);
             ui.p.circle(dot.cx(), dot.cy(), 3.2, col);
             ui.right(&n.to_string(), q, 11.5, 600, col);
         }
-        let col = if waits {
-            c.warn
-        } else if a.phase == Phase::Failed {
-            c.bad
-        } else {
-            c.dim
-        };
+        // Work goes on by itself. All else is for the user.
+        let col = if a.phase == Phase::Working { c.dim } else { phase_color(&c, a.phase) };
         ui.text(doing(a.phase), below, 11.5, 400, col);
     });
     f.gap(16.0);

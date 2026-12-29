@@ -6,7 +6,7 @@ use smooth_core::config::{Count, Island, Showing, Units};
 use smooth_core::date::{Date, DAY};
 use smooth_core::feeds::air_level;
 use smooth_core::i18n::{capital, pair, plural, span, tr, weekday, weekday_short};
-use smooth_core::sessions::{summary as agent_summary, visible_for, Agent, Phase, ServiceStatus, Source};
+use smooth_core::sessions::{by_need, summary as agent_summary, visible_for, Agent, Phase, Source};
 use smooth_core::steam::{bar_summary as steam_summary, sorted_chats, Friend, MyStatus, Persona};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
@@ -641,6 +641,42 @@ fn t3_available(st: &State) -> bool {
         })
 }
 
+/// One card of the agents panel: a service, or all agents that need the same.
+struct AgentCard<'a> {
+    name: String,
+    state: String,
+    phase: Phase,
+    items: Vec<&'a Agent>,
+    /// By need. Then the mark of its service is in front of each, and what the card says already is left out.
+    need: bool,
+    /// The oldest ones, without their words.
+    brief: bool,
+}
+impl AgentCard<'_> {
+    fn most(&self) -> usize {
+        if self.need {
+            2 * AGENT_MAX_ROWS
+        } else {
+            AGENT_MAX_ROWS
+        }
+    }
+    fn row(&self, a: &Agent) -> f32 {
+        if self.brief {
+            AGENT_ROW
+        } else {
+            agent_row_height(a)
+        }
+    }
+    fn height(&self) -> f32 {
+        if self.items.is_empty() {
+            48.0 + 10.0
+        } else {
+            let rows: f32 = self.items.iter().take(self.most()).map(|a| self.row(a)).sum();
+            22.0 + HEAD + rows + 10.0
+        }
+    }
+}
+
 fn agent_row_height(a: &Agent) -> f32 {
     if !a.detail.is_empty() && (a.phase.active() || matches!(a.phase, Phase::Done | Phase::Failed)) {
         AGENT_ROW_PREVIEW
@@ -649,36 +685,35 @@ fn agent_row_height(a: &Agent) -> f32 {
     }
 }
 
-fn service_card_height(items: &[&Agent]) -> f32 {
-    if items.is_empty() {
-        48.0 + 10.0
-    } else {
-        let rows: f32 = items.iter().take(AGENT_MAX_ROWS).map(|a| agent_row_height(a)).sum();
-        22.0 + HEAD + rows + 10.0
-    }
-}
-
-fn visible_services(st: &State, now: i64) -> Vec<ServiceStatus> {
+fn agent_cards(st: &State, now: i64) -> Vec<AgentCard<'_>> {
     let all = st.sessions.as_deref().unwrap_or(&[]);
-    let mut sum = agent_summary(all, now);
-    if st.agents_compact {
-        sum.retain(|s| s.phase != Phase::Idle || !visible_for(all, s, now).is_empty());
-    }
     if st.agents_apart() {
-        // The one the pill tells about is the first to be seen.
-        sum.sort_by_key(|s| std::cmp::Reverse(s.phase.rank()));
+        // Like the pill: first the one that needs the user, whoever runs it.
+        let [waiting, working, ended, earlier] = by_need(all, now);
+        let count = |all: &[&Agent], one, many| plural(all.len() as u64, one, many);
+        let failed = ended.iter().any(|a| a.phase == Phase::Failed);
+        let cards = [
+            (count(&waiting, "agent waits for you", "agents wait for you"), Phase::Question, waiting),
+            (count(&working, "agent at work", "agents at work"), Phase::Working, working),
+            (tr("Finished").into(), if failed { Phase::Failed } else { Phase::Done }, ended),
+            (tr("Earlier").into(), Phase::Idle, if st.agents_compact { vec![] } else { earlier }),
+        ];
+        let card = |(name, phase, items)| AgentCard { name, state: String::new(), phase, items, need: true, brief: phase == Phase::Idle };
+        return cards.map(card).into_iter().filter(|c| !c.items.is_empty()).collect();
     }
-    sum
+    let card = |s: smooth_core::sessions::ServiceStatus| {
+        let name = if s.label == "Other" { tr("Other").into() } else { s.label.clone() };
+        AgentCard { name, state: service_state(&s), phase: s.phase, items: visible_for(all, &s, now), need: false, brief: false }
+    };
+    agent_summary(all, now).into_iter().map(card).filter(|c| !st.agents_compact || c.phase != Phase::Idle || !c.items.is_empty()).collect()
 }
 
 fn agents_height(st: &State) -> f32 {
-    let all = st.sessions.as_deref().unwrap_or(&[]);
-    let now = utc(st);
-    let list = visible_services(st, now);
+    let list = agent_cards(st, utc(st));
     if list.is_empty() {
         return 58.0;
     }
-    list.iter().map(|s| service_card_height(&visible_for(all, s, now))).sum()
+    list.iter().map(AgentCard::height).sum()
 }
 
 fn agents_panel(ui: &mut Ui, mut a: Rect) {
@@ -687,7 +722,10 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
     let sum = agent_summary(all, now);
     let waiting: usize = sum.iter().map(|s| s.waiting).sum();
     let working: usize = sum.iter().map(|s| s.working).sum();
-    let (status_text, status_col) = if waiting > 0 {
+    let (status_text, status_col) = if st.agents_apart() {
+        // The cards say it themselves.
+        (String::new(), c.faint)
+    } else if waiting > 0 {
         (plural(waiting as u64, "agent waits for you", "agents wait for you"), c.warn)
     } else if working > 0 {
         (plural(working as u64, "agent at work", "agents at work"), c.accent)
@@ -699,7 +737,11 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
     let w = ui.p.measure(tr("Agents"), 15.0, 600) + 9.0;
     ui.text(&status_text, rect(a.x + w, a.y + 1.0, (a.w - w - 98.0).max(0.0), 24.0), 12.5, 400, status_col);
     title(ui, &mut a, tr("Agents"), "");
-    let compact_label = if st.agents_compact { tr("Show all services") } else { tr("Compact view") };
+    let compact_label = match st.agents_compact {
+        true if st.agents_apart() => tr("Show all of them"),
+        true => tr("Show all services"),
+        false => tr("Compact view"),
+    };
     if st.agents_compact {
         ui.p.fill(compact_btn, compact_btn.h / 2.0, c.accent.alpha(0.18));
         ui.p.icon(g::EXPAND, compact_btn, 14.0, c.accent);
@@ -729,8 +771,8 @@ pub fn reach(a: &Agent) -> Act {
         Source::Standalone { tool, pid } => Act::FocusAgent { pid: *pid, tool: tool.clone() },
     }
 }
-fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: i64) {
-    let c = ui.c;
+fn agent_card(ui: &mut Ui, r: Rect, s: &AgentCard, now: i64) {
+    let (c, items) = (ui.c, &s.items);
     ui.card(r);
     let mut q = r.inset(14.0, 11.0);
     let mut h = q.cut_top(if items.is_empty() { 26.0 } else { HEAD });
@@ -741,7 +783,6 @@ fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: 
     }
     ui.p.circle(dot.cx(), dot.cy(), 4.2, col);
     h.cut_left(7.0);
-    let state = service_state(s);
     let state_col = match s.phase {
         Phase::Question | Phase::Approval => c.warn,
         Phase::Working => c.accent,
@@ -749,19 +790,22 @@ fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: 
         Phase::Done => c.good,
         Phase::Idle => c.faint,
     };
-    let sw = ui.p.measure(&state, 12.0, if s.phase.active() { 600 } else { 400 }).min(h.w * 0.6) + 4.0;
-    ui.right(&state, h.cut_right(sw), 12.0, if s.phase.active() { 600 } else { 400 }, state_col);
-    let name = if s.label == "Other" { tr("Other") } else { s.label.as_str() };
-    ui.text(name, h, 14.0, 600, if items.is_empty() && s.phase == Phase::Idle { c.dim } else { c.text });
-    for a in items.iter().take(AGENT_MAX_ROWS) {
-        let rh = agent_row_height(a);
+    let sw = ui.p.measure(&s.state, 12.0, if s.phase.active() { 600 } else { 400 }).min(h.w * 0.6) + 4.0;
+    ui.right(&s.state, h.cut_right(sw), 12.0, if s.phase.active() { 600 } else { 400 }, state_col);
+    ui.text(&s.name, h, 14.0, 600, if items.is_empty() && s.phase == Phase::Idle { c.dim } else { c.text });
+    for a in items.iter().take(s.most()) {
+        let rh = s.row(a);
         let has_detail = rh > AGENT_ROW;
         let row = q.cut_top(rh).inset(0.0, 2.0);
         let label = format!("{}: {}", a.title, doing(a.phase));
         ui.spot(row, &label, 10.0, reach(a));
         let mut inner = row.inset(6.0, 3.0);
         let d = inner.cut_left(14.0);
-        ui.p.circle(d.cx(), d.y + 10.0, 3.2, phase_color(&c, a.phase));
+        if s.need {
+            super::marks::draw(ui.p, &a.provider, rect(d.x - 4.0, d.y + 3.0, 14.0, 14.0), if s.brief { c.dim } else { c.text });
+        } else {
+            ui.p.circle(d.cx(), d.y + 10.0, 3.2, phase_color(&c, a.phase));
+        }
         inner.cut_left(4.0);
         let mut top = inner.cut_top(18.0);
         if !a.phase.active() && a.updated_at > 0 && now > a.updated_at {
@@ -771,7 +815,8 @@ fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: 
         }
         let title_text = if a.title.is_empty() { a.source_name() } else { a.title.as_str() };
         ui.text(title_text, top, 13.0, if a.phase.active() { 600 } else { 400 }, c.text);
-        let sub = [doing(a.phase), a.project.as_str(), a.source_name()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+        let does = if s.need && matches!(a.phase, Phase::Working | Phase::Done) { "" } else { doing(a.phase) };
+        let sub = [does, a.project.as_str(), a.source_name()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         let sub_col = if a.phase.waits() {
             c.warn
         } else if a.phase == Phase::Failed {
@@ -1195,9 +1240,8 @@ pub fn body(ui: &mut Ui, w: &What) {
         return;
     }
     if *w == What::Widget(Island::Agents) {
-        let all = st.sessions.as_deref().unwrap_or(&[]);
         let now = utc(st);
-        let list = visible_services(st, now);
+        let list = agent_cards(st, now);
         if list.is_empty() {
             let r = a.cut_top(48.0);
             ui.card(r);
@@ -1205,9 +1249,8 @@ pub fn body(ui: &mut Ui, w: &What) {
             return;
         }
         for s in list {
-            let items = visible_for(all, &s, now);
-            let r = a.cut_top(service_card_height(&items));
-            service_card(ui, rect(r.x, r.y, r.w, r.h - 10.0), &s, &items, now);
+            let r = a.cut_top(s.height());
+            agent_card(ui, rect(r.x, r.y, r.w, r.h - 10.0), &s, now);
         }
         return;
     }
@@ -1407,6 +1450,7 @@ mod tests {
             service: smooth_core::sessions::Service::Claude,
             provider: "Claude".into(),
             source: Source::T3Code,
+            seen: None,
             updated_at: 0,
         }]);
         let busy = size(&st, ctx, &What::Widget(Island::Agents)).1;
