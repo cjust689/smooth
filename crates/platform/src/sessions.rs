@@ -39,6 +39,7 @@ SELECT t.thread_id, t.title,
   COALESCE(r.provider, t.default_provider),
   t.updated_at,
   (SELECT COALESCE(
+      json_extract(p.payload_json, '$.nativeThreadRef.nativeId'),
       json_extract(p.payload_json, '$.resumeCursor.sessionId'),
       json_extract(p.payload_json, '$.resumeCursor.threadId'),
       p.provider_session_id
