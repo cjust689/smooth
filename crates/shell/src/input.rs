@@ -852,7 +852,7 @@ impl App {
             Grab::Press { win, slot, place, label, window, button: b, shift, pin, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
-                let hit = self.screens[n].hit(&self.st, x, y);
+                let hit = self.screens[n].hit_for(&self.st, h, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
                 if hit != Some((slot, Some(place))) || spot.label != label || window_of(&spot.act) != window {
@@ -1354,8 +1354,8 @@ impl App {
                 }
             }
         }
-        if let Some((n, _)) = self.front() {
-            win::cancel_ime(self.screens[n].input);
+        if let Some((n, slot)) = self.front() {
+            win::cancel_ime(self.screens[n].input_for(slot).0);
         }
     }
     pub fn set_field(&mut self, f: Option<Field>) {
