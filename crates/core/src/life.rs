@@ -184,7 +184,7 @@ impl FollowUp {
             return None;
         }
         let low = c.to_ascii_lowercase();
-        if low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:") || low.starts_with("t3://") {
+        if low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:") || low.starts_with("t3://") || low.starts_with("t3code://") {
             return Some(c.to_string());
         }
         if c.contains('@') && !c.chars().any(char::is_whitespace) {
@@ -409,6 +409,34 @@ impl LifeData {
         true
     }
 
+    pub fn update_project(
+        &mut self,
+        id: &str,
+        name: Option<&str>,
+        next_step: Option<&str>,
+        t3_thread_id: Option<Option<&str>>,
+        status: Option<ProjectStatus>,
+        now: i64,
+    ) -> bool {
+        let Some(p) = self.projects.iter_mut().find(|p| p.id.eq_ignore_ascii_case(id)) else {
+            return false;
+        };
+        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+            p.name = n.into();
+        }
+        if let Some(next) = next_step {
+            p.next_step = next.trim().into();
+        }
+        if let Some(thread) = t3_thread_id {
+            p.t3_thread_id = thread.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        }
+        if let Some(st) = status {
+            p.status = st;
+        }
+        p.updated_at = now;
+        true
+    }
+
     pub fn delete_project(&mut self, id: &str) -> bool {
         let before = self.projects.len();
         self.projects.retain(|p| !p.id.eq_ignore_ascii_case(id));
@@ -483,6 +511,33 @@ impl LifeData {
         Some(t.done)
     }
 
+    pub fn update_task(
+        &mut self,
+        id: &str,
+        text: Option<&str>,
+        project: Option<Option<&str>>,
+        due: Option<Option<&str>>,
+        priority: Option<Priority>,
+        today: Date,
+    ) -> bool {
+        let Some(t) = self.tasks.iter_mut().find(|t| t.id.eq_ignore_ascii_case(id)) else {
+            return false;
+        };
+        if let Some(s) = text.map(str::trim).filter(|s| !s.is_empty()) {
+            t.text = s.into();
+        }
+        if let Some(p) = project {
+            t.project = p.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        }
+        if let Some(d) = due {
+            t.due = d.and_then(|raw| normalize_due(raw, today));
+        }
+        if let Some(pri) = priority {
+            t.priority = pri;
+        }
+        true
+    }
+
     pub fn delete_task(&mut self, id: &str) -> bool {
         let before = self.tasks.len();
         self.tasks.retain(|t| !t.id.eq_ignore_ascii_case(id));
@@ -551,6 +606,33 @@ impl LifeData {
         f.done = !f.done;
         f.completed_at = f.done.then_some(now);
         Some(f.done)
+    }
+
+    pub fn update_followup(
+        &mut self,
+        id: &str,
+        who: Option<&str>,
+        subject: Option<&str>,
+        contact: Option<&str>,
+        due: Option<Option<&str>>,
+        today: Date,
+    ) -> bool {
+        let Some(f) = self.followups.iter_mut().find(|f| f.id.eq_ignore_ascii_case(id)) else {
+            return false;
+        };
+        if let Some(w) = who.map(str::trim).filter(|s| !s.is_empty()) {
+            f.who = w.into();
+        }
+        if let Some(s) = subject {
+            f.subject = s.trim().into();
+        }
+        if let Some(c) = contact {
+            f.contact = c.trim().into();
+        }
+        if let Some(d) = due {
+            f.due = d.and_then(|raw| normalize_due(raw, today));
+        }
+        true
     }
 
     pub fn snooze_followup(&mut self, id: &str, days: i64, today: Date) -> Option<String> {
@@ -942,5 +1024,30 @@ mod tests {
         let mut empty: LifeData = serde_json::from_str("{}").unwrap();
         empty.ensure_defaults();
         assert_eq!(empty.habits.len(), 7);
+    }
+
+    #[test]
+    fn updates_projects_tasks_and_followups_in_place() {
+        let mut life = LifeData::default();
+        let today = Date::new(2026, 12, 29);
+        let now = today.at(12 * 60);
+        let pid = life.add_project("Atlas", "Initial", None, now).unwrap();
+        assert!(life.update_project(&pid, Some("Atlas Video Studio"), Some("Ship PR #46"), Some(Some("thr-1")), Some(ProjectStatus::Waiting), now + 60));
+        assert_eq!(life.projects[0].name, "Atlas Video Studio");
+        assert_eq!(life.projects[0].next_step, "Ship PR #46");
+        assert_eq!(life.projects[0].t3_thread_id.as_deref(), Some("thr-1"));
+        assert_eq!(life.projects[0].status, ProjectStatus::Waiting);
+
+        let tid = life.add_task_parts("Check build", Some(pid.clone()), Some("today".into()), Priority::Normal, now, "t3").unwrap();
+        assert!(life.update_task(&tid, Some("Review export modal"), Some(Some(&pid)), Some(Some("tomorrow")), Some(Priority::High), today));
+        assert_eq!(life.tasks[0].text, "Review export modal");
+        assert_eq!(life.tasks[0].due.as_deref(), Some("2026-12-30"));
+        assert_eq!(life.tasks[0].priority, Priority::High);
+
+        let fid = life.add_followup_parts("Support", "Ticket", "", Some("today".into()), now, "t3").unwrap();
+        assert!(life.update_followup(&fid, None, Some("RMA status"), Some("t3code://threads/env/thr-1"), Some(Some("+2d")), today));
+        assert_eq!(life.followups[0].subject, "RMA status");
+        assert_eq!(life.followups[0].due.as_deref(), Some("2026-12-31"));
+        assert_eq!(life.followups[0].contact_uri().as_deref(), Some("t3code://threads/env/thr-1"));
     }
 }

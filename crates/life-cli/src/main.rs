@@ -20,18 +20,21 @@ Usage:
   smooth-life habit remove <id>
   smooth-life task list [--all] [--json]
   smooth-life task add <text> [--project <id>] [--due <YYYY-MM-DD|today|tomorrow|+Nd>] [--high] [--source <tag>]
+  smooth-life task update <id> [--text <text>] [--project <id|none>] [--due <YYYY-MM-DD|today|tomorrow|+Nd|none>] [--high|--normal]
   smooth-life task done <id>
   smooth-life task reopen <id>
   smooth-life task rm <id>
   smooth-life task clear-done
   smooth-life project list [--all] [--json]
   smooth-life project add <name> [--next <step>] [--thread <t3-thread-id>]
+  smooth-life project update <id> [--name <name>] [--next <step>] [--thread <t3-thread-id|none>] [--status <active|waiting|done>]
   smooth-life project close <id>
   smooth-life project reopen <id>
   smooth-life project status <id> <active|waiting|done>
   smooth-life project rm <id>
   smooth-life followup list [--all] [--json]
   smooth-life followup add <who> <subject> [--contact <email|url>] [--due <YYYY-MM-DD|today|tomorrow|+Nd>] [--source <tag>]
+  smooth-life followup update <id> [--who <who>] [--subject <subject>] [--contact <email|url|none>] [--due <YYYY-MM-DD|today|tomorrow|+Nd|none>]
   smooth-life followup done <id>
   smooth-life followup snooze <id> [days]
   smooth-life followup rm <id>
@@ -318,6 +321,28 @@ fn run_task(path: &Path, args: &[String], today: Date, now: i64) -> Result<(), S
             println!("{id}");
             Ok(())
         }
+        "update" => {
+            let id = rest.first().ok_or("usage: smooth-life task update <id> [--text T] [--project ID|none] [--due D|none] [--high|--normal]")?;
+            let flags = &rest[1..];
+            let text = flag_val(flags, "--text");
+            let project = flag_val(flags, "--project");
+            let due = flag_val(flags, "--due");
+            let priority = if has_flag(flags, "--high") {
+                Some(Priority::High)
+            } else if has_flag(flags, "--normal") {
+                Some(Priority::Normal)
+            } else {
+                None
+            };
+            let proj_opt = project.as_deref().map(|s| (!s.eq_ignore_ascii_case("none")).then_some(s));
+            let due_opt = due.as_deref().map(|s| (!s.eq_ignore_ascii_case("none")).then_some(s));
+            if !data.update_task(id, text.as_deref(), proj_opt, due_opt, priority, today) {
+                return Err(format!("task '{id}' not found"));
+            }
+            save_life(path, &data)?;
+            println!("updated {id}");
+            Ok(())
+        }
         "done" | "reopen" => {
             let id = rest.first().ok_or("missing task id")?;
             let target_done = sub == "done";
@@ -375,6 +400,27 @@ fn run_project(path: &Path, args: &[String], now: i64) -> Result<(), String> {
             let id = data.add_project(&name, &next, thread, now).ok_or("project name cannot be empty")?;
             save_life(path, &data)?;
             println!("{id}");
+            Ok(())
+        }
+        "update" => {
+            let id = rest.first().ok_or("usage: smooth-life project update <id> [--name N] [--next S] [--thread ID|none] [--status active|waiting|done]")?;
+            let flags = &rest[1..];
+            let name = flag_val(flags, "--name");
+            let next = flag_val(flags, "--next");
+            let thread = flag_val(flags, "--thread");
+            let status = match flag_val(flags, "--status").as_deref().map(str::to_ascii_lowercase).as_deref() {
+                None => None,
+                Some("active") => Some(ProjectStatus::Active),
+                Some("waiting") => Some(ProjectStatus::Waiting),
+                Some("done" | "closed") => Some(ProjectStatus::Done),
+                Some(other) => return Err(format!("unknown status '{other}'")),
+            };
+            let thread_opt = thread.as_deref().map(|s| (!s.eq_ignore_ascii_case("none")).then_some(s));
+            if !data.update_project(id, name.as_deref(), next.as_deref(), thread_opt, status, now) {
+                return Err(format!("project '{id}' not found"));
+            }
+            save_life(path, &data)?;
+            println!("updated {id}");
             Ok(())
         }
         "close" | "reopen" => {
@@ -455,6 +501,22 @@ fn run_followup(path: &Path, args: &[String], today: Date, now: i64) -> Result<(
             .ok_or("usage: smooth-life followup add <who> <subject> [--contact email|url] [--due YYYY-MM-DD|today|tomorrow]")?;
             save_life(path, &data)?;
             println!("{id}");
+            Ok(())
+        }
+        "update" => {
+            let id = rest.first().ok_or("usage: smooth-life followup update <id> [--who W] [--subject S] [--contact C|none] [--due D|none]")?;
+            let flags = &rest[1..];
+            let who = flag_val(flags, "--who");
+            let subject = flag_val(flags, "--subject");
+            let contact_raw = flag_val(flags, "--contact");
+            let contact = contact_raw.as_deref().map(|s| if s.eq_ignore_ascii_case("none") { "" } else { s });
+            let due = flag_val(flags, "--due");
+            let due_opt = due.as_deref().map(|s| (!s.eq_ignore_ascii_case("none")).then_some(s));
+            if !data.update_followup(id, who.as_deref(), subject.as_deref(), contact, due_opt, today) {
+                return Err(format!("follow-up '{id}' not found"));
+            }
+            save_life(path, &data)?;
+            println!("updated {id}");
             Ok(())
         }
         "done" | "reopen" => {
