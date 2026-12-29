@@ -1,17 +1,32 @@
 # Personal Smooth + T3 Code Setup
 
-This branch (`personal`) sits on top of `agents-island` and tracks personal tooling that does not belong in an upstream pull request to `fursonek/smooth`:
+This branch is Smooth with add-ons of its own, and tracks personal tooling that does not belong in an upstream pull request to `fursonek/smooth`:
 
-- [`t3-theme/smooth-compact.json`](t3-theme/smooth-compact.json) — Smooth-matched dark/light compact theme for T3 Code (`canvas: #14110f`, `accent: #e86c1f`, compact cards/messages/composer).
-- [`sync-smooth.ps1`](sync-smooth.ps1) — One-command helper to sync the T3 Code theme, rebuild Smooth (`fast` or `release`), and restart Smooth cleanly.
+- [`t3-theme/smooth-compact.json`](t3-theme/smooth-compact.json): Smooth-matched dark/light compact theme for T3 Code (`canvas: #14110f`, `accent: #e86c1f`, compact cards/messages/composer).
+- [`sync-smooth.ps1`](sync-smooth.ps1): one-command helper to sync the T3 Code theme, rebuild Smooth (`fast` or `release`), and restart Smooth cleanly.
 
 ## Branch layout
 
 | Branch | Purpose |
 | --- | --- |
 | `main` | Clean mirror of `upstream/main` (`fursonek/smooth`). |
-| `agents-island` | Clean, PR-ready Smooth features: `Agents` bar island + panel, VS Code & Antigravity detection, independent draggable pinned widgets, live T3 Code previews, compact Agents view, and `Compact T3` always-on-top sidecar. |
-| `personal` | `agents-island` + this `personal/` folder (T3 theme & build helper). |
+| `personal-0.7.1` | Smooth 0.7.1 with everything below. |
+| `personal` | The same on Smooth 0.6.0, kept as it was before the update. |
+| `feat/agents-island` | Pull request 1174: only the list of agents behind the pill. |
+
+## What this build adds to Smooth 0.7.1
+
+| Add-on | Where it lives |
+| --- | --- |
+| `Agents` island and panel: Claude, Codex, Gemini, Copilot, VS Code and Antigravity, also outside T3 Code | `sessions.rs` in `core` and `platform`, `agents_panel` in `views/widgets.rs` |
+| `Steam` island and panel | `steam.rs` in `core` and `platform`, `steam_panel` in `views/widgets.rs` |
+| Panels pinned on top of other windows | `Slot::Pinned` in `overlay.rs`, `pin_widget` and its neighbours in `app.rs` |
+| `Compact T3` and `Compact Chat`, windows beside the others | `sidecar` in `app.rs` |
+| The list of agents behind the pill | `Menu::Agents`, the same as in pull request 1174 |
+
+`agents.rs` is Smooth's own and feeds the pill (T3 Code, GitHub Copilot, OpenCode). Nothing there depends on `sessions.rs`.
+
+The texts of these add-ons are listed in `ADDONS` in `core/src/i18n.rs`. Languages that do not have them show the English ones. A new text goes into that list, or into every language file.
 
 ## Rebuilding and restarting Smooth
 
@@ -31,19 +46,14 @@ This branch (`personal`) sits on top of `agents-island` and tracks personal tool
 
 ## Syncing future upstream Smooth updates
 
+Merge a release into a branch of its own, so the build in use stays as it is until the new one works:
+
 ```powershell
-git fetch upstream
-git checkout main
-git merge --ff-only upstream/main
-git push origin main
-
-git checkout agents-island
-git rebase main
-git push --force-with-lease origin agents-island
-
-git checkout personal
-git rebase agents-island
-git push --force-with-lease origin personal
+git fetch upstream --tags
+git worktree add -b personal-X.Y.Z ..\smooth-personal-XYZ personal-0.7.1
+cd ..\smooth-personal-XYZ
+git merge upstream/main
+.\personal\sync-smooth.ps1 -Trial -Test
 ```
 
 ## T3 Code Smooth Compact theme

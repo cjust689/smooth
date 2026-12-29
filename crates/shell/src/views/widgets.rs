@@ -705,7 +705,7 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
     let cs = ui.spot(compact_btn, compact_label, compact_btn.h / 2.0, Act::ToggleAgentsCompact);
     cs.role = Role::Toggle(st.agents_compact);
     cs.tip = Some(compact_label.into());
-    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)));
+    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Islands)));
     a.cut_top(4.0);
     if t3_available(st) {
         let foot = a.cut_bottom(34.0);
