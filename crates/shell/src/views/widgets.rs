@@ -1180,7 +1180,18 @@ fn life_up_next_count(st: &State) -> usize {
 }
 
 fn life_visible_projects(st: &State) -> Vec<&Project> {
-    st.life.projects.iter().filter(|p| st.life_show_closed || p.status != ProjectStatus::Done).collect()
+    st.life
+        .projects
+        .iter()
+        .filter(|p| st.life_show_closed || p.status != ProjectStatus::Done || st.life_project_transition(&p.id).is_some())
+        .collect()
+}
+
+fn life_project_row_height(st: &State, p: &Project) -> f32 {
+    match st.life_project_transition(&p.id) {
+        Some((_, scale)) => LIFE_PROJECT_ROW * scale,
+        None => LIFE_PROJECT_ROW,
+    }
 }
 
 fn life_body_height(st: &State) -> f32 {
@@ -1209,8 +1220,11 @@ fn life_body_height(st: &State) -> f32 {
             let mut h = 0.0;
             if projects.is_empty() && st.life.projects.is_empty() {
                 h += LIFE_SEC + 48.0 + 10.0;
+            } else if projects.is_empty() {
+                h += LIFE_SEC + LIFE_CARD_PAD + LIFE_PROJECT_ROW + 10.0;
             } else {
-                h += LIFE_SEC + LIFE_CARD_PAD + projects.len().max(1) as f32 * LIFE_PROJECT_ROW + 10.0;
+                let proj_h: f32 = projects.iter().map(|p| life_project_row_height(st, p)).sum();
+                h += LIFE_SEC + LIFE_CARD_PAD + proj_h + 10.0;
             }
             if tasks.is_empty() {
                 h += LIFE_SEC + 96.0;
@@ -1595,53 +1609,81 @@ fn life_tasks_body(ui: &mut Ui, a: &mut Rect) {
         ui.card(r);
         ui.center(tr("No active projects"), r, 12.5, 400, c.faint);
     } else {
-        let card = a.cut_top(LIFE_CARD_PAD + projects.len() as f32 * LIFE_PROJECT_ROW);
+        let rows_h: f32 = projects.iter().map(|p| life_project_row_height(st, p)).sum();
+        let card = a.cut_top(LIFE_CARD_PAD + rows_h);
         a.cut_top(10.0);
         ui.card(card);
         let mut inner = card.inset(8.0, LIFE_CARD_PAD / 2.0);
         for p in projects {
-            let mut row = inner.cut_top(LIFE_PROJECT_ROW);
+            let trans = st.life_project_transition(&p.id);
+            let (opacity, scale) = trans.unwrap_or((1.0, 1.0));
+            let rh = LIFE_PROJECT_ROW * scale;
+            let mut row = inner.cut_top(rh);
+            if opacity <= 0.02 || rh < 14.0 {
+                continue;
+            }
+            let fade = |col: smooth_core::color::Color| col.alpha(col.a * opacity);
             let done = p.status == ProjectStatus::Done;
+            if trans.is_some() {
+                ui.p.fill(row.inset(2.0, 2.0), 10.0, c.good.alpha(0.11 * opacity));
+            }
             let del = row.cut_right(28.0).center(24.0, 24.0);
-            ui.icon_button(del, g::CLOSE, tr("Delete"), Act::LifeDeleteProject(p.id.clone()));
+            if opacity > 0.5 {
+                ui.icon_button(del, g::CLOSE, tr("Delete"), Act::LifeDeleteProject(p.id.clone()));
+            }
             if let Some((uri, kind)) = p.link_target() {
                 let open = row.cut_right(28.0).center(24.0, 24.0);
-                let (glyph, label) = match kind {
-                    LinkKind::Web => (g::GLOBE, tr("Open link")),
-                    LinkKind::Editor => (g::CODE, tr("Open link")),
-                    LinkKind::Folder => (g::FOLDER, tr("Open folder")),
-                    LinkKind::App => (g::LINK, tr("Open link")),
-                };
-                let s = ui.icon_button(open, glyph, label, Act::Url(uri.to_string()));
-                s.tip = Some(uri.to_string());
+                if opacity > 0.5 {
+                    let (glyph, label) = match kind {
+                        LinkKind::Web => (g::GLOBE, tr("Open link")),
+                        LinkKind::Editor => (g::CODE, tr("Open link")),
+                        LinkKind::Folder => (g::FOLDER, tr("Open folder")),
+                        LinkKind::App => (g::LINK, tr("Open link")),
+                    };
+                    let s = ui.icon_button(open, glyph, label, Act::Url(uri.to_string()));
+                    s.tip = Some(uri.to_string());
+                }
             }
             if let Some(tid) = &p.t3_thread_id {
                 let open = row.cut_right(28.0).center(24.0, 24.0);
-                ui.icon_button(open, g::WINDOW, tr("Open T3 thread"), Act::Agent(tid.clone()));
+                if opacity > 0.5 {
+                    ui.icon_button(open, g::WINDOW, tr("Open T3 thread"), Act::Agent(tid.clone()));
+                }
             }
 
-            let action_lbl = if done { tr("Reopen project") } else { tr("Close project") };
-            let s = ui.spot(row, &format!("{action_lbl}: {}", p.name), 10.0, Act::LifeToggleProject(p.id.clone()));
-            s.role = Role::Toggle(done);
+            if opacity > 0.5 {
+                let action_lbl = if done { tr("Reopen project") } else { tr("Close project") };
+                let s = ui.spot(row, &format!("{action_lbl}: {}", p.name), 10.0, Act::LifeToggleProject(p.id.clone()));
+                s.role = Role::Toggle(done);
+            }
 
             let mut q = row.inset(6.0, 6.0);
             let chk = q.cut_left(22.0).center(18.0, 18.0);
             if done {
-                ui.p.fill(chk, 9.0, c.good);
-                ui.p.icon(g::CHECK, chk, 11.0, c.on_accent);
+                ui.p.fill(chk, 9.0, fade(c.good));
+                ui.p.icon(g::CHECK, chk, 11.0, fade(c.on_accent));
             } else {
-                ui.p.stroke(chk, 9.0, 1.6, c.accent);
+                ui.p.stroke(chk, 9.0, 1.6, fade(c.accent));
             }
             q.cut_left(9.0);
 
             let mut top = q.cut_top(20.0);
-            let (done_n, total_n) = st.life.project_tasks(&p.id);
-            if total_n > 0 {
-                let stat = format!("{done_n}/{total_n}");
-                let sw = ui.p.measure(&stat, 11.5, 600) + 8.0;
-                ui.right(&stat, top.cut_right(sw), 11.5, 600, if done_n == total_n { c.good } else { c.dim });
+            if trans.is_some() {
+                let lbl = tr("Completed");
+                let bw = ui.p.measure(lbl, 10.5, 600) + 12.0;
+                let pill = top.cut_right(bw).center(bw - 2.0, 17.0);
+                ui.p.fill(pill, 8.5, c.good.alpha(0.16 * opacity));
+                ui.center(lbl, pill, 10.5, 600, fade(c.good));
+                top.cut_right(4.0);
+            } else {
+                let (done_n, total_n) = st.life.project_tasks(&p.id);
+                if total_n > 0 {
+                    let stat = format!("{done_n}/{total_n}");
+                    let sw = ui.p.measure(&stat, 11.5, 600) + 8.0;
+                    ui.right(&stat, top.cut_right(sw), 11.5, 600, fade(if done_n == total_n { c.good } else { c.dim }));
+                }
             }
-            ui.text(&p.name, top, 13.0, if done { 400 } else { 600 }, if done { c.faint } else { c.text });
+            ui.text(&p.name, top, 13.0, if done { 400 } else { 600 }, fade(if done { c.faint } else { c.text }));
             let sub = if !p.next_step.is_empty() {
                 p.next_step.clone()
             } else if done {
@@ -1649,7 +1691,7 @@ fn life_tasks_body(ui: &mut Ui, a: &mut Rect) {
             } else {
                 format!("#{}", p.id)
             };
-            ui.text(&sub, q, 11.5, 400, if done { c.faint } else { c.dim });
+            ui.text(&sub, q, 11.5, 400, fade(if done { c.faint } else { c.dim }));
         }
     }
 
@@ -2237,6 +2279,21 @@ mod tests {
                 assert!(body_out.spots.iter().any(|s| matches!(&s.act, Act::Url(u) if u == "vscode://file/T:/Projects/git/smooth")));
             }
         }
+
+        // A freshly closed project transitions in-place during the hold window, fades/shrinks, then drops off.
+        st.life_tab = LifeTab::Tasks;
+        st.life.toggle_project("p1", now);
+        st.life_closing_projects.insert("p1".into(), std::time::Instant::now());
+        assert_eq!(life_visible_projects(&st).len(), 1);
+        assert_eq!(st.life_project_transition("p1"), Some((1.0, 1.0)));
+
+        st.life_closing_projects.insert("p1".into(), std::time::Instant::now() - (LIFE_PROJECT_HOLD + LIFE_PROJECT_FADE / 2));
+        let (op, scale) = st.life_project_transition("p1").unwrap();
+        assert!(op < 0.5 && scale < 1.0 && scale > 0.0, "mid-fade transition: op={op} scale={scale}");
+
+        st.life_closing_projects.insert("p1".into(), std::time::Instant::now() - (LIFE_PROJECT_DROP + std::time::Duration::from_millis(50)));
+        assert_eq!(st.life_project_transition("p1"), None);
+        assert!(life_visible_projects(&st).is_empty());
     }
 
     #[test]

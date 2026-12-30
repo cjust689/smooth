@@ -166,6 +166,13 @@ pub enum Tab {
     Lyrics,
 }
 
+/// How long a newly closed project stays visible in its completed state before fading out.
+pub const LIFE_PROJECT_HOLD: Duration = Duration::from_millis(1600);
+/// Duration of the fade-and-collapse drop-off after `LIFE_PROJECT_HOLD`.
+pub const LIFE_PROJECT_FADE: Duration = Duration::from_millis(450);
+/// Total transition time before a closed project drops out of the active list.
+pub const LIFE_PROJECT_DROP: Duration = Duration::from_millis(2050);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LifeTab {
     #[default]
@@ -824,6 +831,8 @@ pub struct State {
     pub life_tab: LifeTab,
     pub life_day: i64,
     pub life_show_closed: bool,
+    /// Projects recently closed while `life_show_closed` is off; they transition briefly then drop off.
+    pub life_closing_projects: HashMap<String, Instant>,
     pub update: Update,
     /// A small picture of the desktop of each screen.
     pub desktops: std::collections::HashMap<isize, Rc<Bitmap>>,
@@ -1041,6 +1050,7 @@ impl State {
             life_tab: LifeTab::Today,
             life_day: 0,
             life_show_closed: false,
+            life_closing_projects: HashMap::new(),
             update: Update::default(),
             desktops: Default::default(),
             desks: Default::default(),
@@ -1508,6 +1518,29 @@ impl State {
     /// Whether the pill stays off the bar, as it has nothing to say.
     pub fn pill_away(&self, monitor: isize) -> bool {
         self.cfg.pill.at_rest == AtRest::Nothing && self.pill(monitor) == Pill::Idle
+    }
+    /// Transition progress `(opacity, height_scale)` in `0.0..=1.0` for a project that just closed while
+    /// "Show closed" is off, or `None` once it has dropped off.
+    pub fn life_project_transition(&self, id: &str) -> Option<(f32, f32)> {
+        if self.life_show_closed {
+            return None;
+        }
+        let elapsed = self.life_closing_projects.get(id)?.elapsed();
+        if elapsed >= LIFE_PROJECT_DROP {
+            return None;
+        }
+        if elapsed <= LIFE_PROJECT_HOLD {
+            return Some((1.0, 1.0));
+        }
+        let t = ((elapsed - LIFE_PROJECT_HOLD).as_secs_f32() / LIFE_PROJECT_FADE.as_secs_f32()).clamp(0.0, 1.0);
+        let ease = |x: f32| {
+            let v = x.clamp(0.0, 1.0);
+            v * v * (3.0 - 2.0 * v)
+        };
+        // Fade contents out first (0..0.6), then collapse row height smoothly (0.25..1.0) so text never clips.
+        let opacity = (1.0 - ease(t / 0.6)).clamp(0.0, 1.0);
+        let height = (1.0 - ease((t - 0.25) / 0.75)).clamp(0.0, 1.0);
+        Some((opacity, height))
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {

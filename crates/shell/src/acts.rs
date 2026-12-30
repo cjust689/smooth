@@ -542,17 +542,27 @@ impl App {
             }
             Act::LifeToggleProject(id) => {
                 let now = self.st.now;
-                if self.st.life.toggle_project(&id, now).is_some() {
+                if let Some(status) = self.st.life.toggle_project(&id, now) {
+                    if status == smooth_core::life::ProjectStatus::Done && !self.st.life_show_closed {
+                        self.st.life_closing_projects.insert(id, Instant::now());
+                        self.schedule_life_drop();
+                    } else {
+                        self.st.life_closing_projects.remove(&id);
+                    }
                     self.life_changed();
                 }
             }
             Act::LifeDeleteProject(id) => {
+                self.st.life_closing_projects.remove(&id);
                 if self.st.life.delete_project(&id) {
                     self.life_changed();
                 }
             }
             Act::LifeShowClosedProjects => {
                 self.st.life_show_closed ^= true;
+                if self.st.life_show_closed {
+                    self.st.life_closing_projects.clear();
+                }
                 self.dirty |= topic::LIFE | topic::VIEW;
             }
             Act::LifeToggleFollowUp(id) => {

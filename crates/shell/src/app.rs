@@ -127,6 +127,8 @@ pub enum Tick {
     Sessions,
     /// Has somebody else changed the settings file?
     Reread,
+    /// Step or finish the transition of newly closed Life Status projects.
+    LifeDrop,
     /// Is there a new version?
     Update,
     /// What an update has left behind can go.
@@ -1214,6 +1216,7 @@ impl App {
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
             Tick::Reread => self.reread(),
+            Tick::LifeDrop => self.step_life_drop(),
             Tick::Restyle => self.restyle(),
             // Everything is built anew for another size, which would pull a slider from under the pointer.
             Tick::Settled if matches!(self.grab, crate::input::Grab::Slide(..)) => self.after(Tick::Settled, 300),
@@ -4073,10 +4076,55 @@ impl App {
             parsed.ensure_defaults();
             self.life_at = at;
             if parsed != self.st.life {
+                if !self.st.life_show_closed {
+                    let now_at = Instant::now();
+                    for p in &parsed.projects {
+                        if p.status == smooth_core::life::ProjectStatus::Done
+                            && self.st.life.projects.iter().any(|old| old.id == p.id && old.status != smooth_core::life::ProjectStatus::Done)
+                        {
+                            self.st.life_closing_projects.insert(p.id.clone(), now_at);
+                        }
+                    }
+                }
+                self.st.life_closing_projects.retain(|id, _| parsed.projects.iter().any(|p| p.id == *id && p.status == smooth_core::life::ProjectStatus::Done));
                 self.st.life = parsed;
+                self.schedule_life_drop();
                 self.dirty |= topic::LIFE;
             }
         }
+    }
+
+    pub(crate) fn schedule_life_drop(&mut self) {
+        if self.st.life_closing_projects.is_empty() || self.st.life_show_closed {
+            self.cancel(Tick::LifeDrop);
+            return;
+        }
+        let mut next_ms = u64::MAX;
+        for started in self.st.life_closing_projects.values() {
+            let elapsed = started.elapsed();
+            let wait = if elapsed >= LIFE_PROJECT_DROP {
+                0
+            } else if self.motion.reduced {
+                (LIFE_PROJECT_DROP - elapsed).as_millis() as u64
+            } else if elapsed >= LIFE_PROJECT_HOLD {
+                25
+            } else {
+                (LIFE_PROJECT_HOLD - elapsed).as_millis().max(16) as u64
+            };
+            next_ms = next_ms.min(wait);
+        }
+        if next_ms != u64::MAX {
+            self.after(Tick::LifeDrop, next_ms);
+        }
+    }
+
+    fn step_life_drop(&mut self) {
+        let live = &self.st.life.projects;
+        self.st.life_closing_projects.retain(|id, started| {
+            started.elapsed() < LIFE_PROJECT_DROP && live.iter().any(|p| p.id == *id && p.status == smooth_core::life::ProjectStatus::Done)
+        });
+        self.dirty |= topic::LIFE | topic::VIEW;
+        self.schedule_life_drop();
     }
 
     pub fn save(&mut self) {
