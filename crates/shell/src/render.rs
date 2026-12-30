@@ -1354,8 +1354,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.life.toggle_habit(day, "meds", st.now - 14_400);
     st.life.toggle_habit(day, "vitamins", st.now - 14_400);
     st.life.toggle_habit(day, "workout", st.now - 7200);
-    st.life.add_project("Smooth Life Status", "Polish 7-day streak & agent CLI", Some("t3-claude-1".into()), st.now - 900);
-    st.life.add_project("Atlas Video Studio", "Finalize PR #46 media checks", None, st.now - 3600);
+    st.life.add_project("Smooth Life Status", "Polish 7-day streak & agent CLI", Some("t3-claude-1".into()), None, st.now - 900);
+    st.life.add_project("Atlas Video Studio", "Finalize PR #46 media checks", None, Some("https://github.com/org/atlas/pull/46".into()), st.now - 3600);
     st.life.add_task("!Verify Life Status dark & light renders #p1 @today", day, st.now - 600, "agent");
     st.life.add_task("Order more vitamin D3", day, st.now - 1800, "");
     st.life.add_task("Review PR #46 release notes #p2 @tomorrow", day, st.now - 3200, "t3");

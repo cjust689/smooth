@@ -1,7 +1,7 @@
 //! Console CLI bridge for Smooth's Life Status widget (`%LOCALAPPDATA%\Smooth\life.json`).
 //! Designed for both quick terminal use and T3 Code / coding agents managing Justin's projects, tasks, and follow-ups.
 use smooth_core::date::Date;
-use smooth_core::life::{DueState, HabitDef, HabitGroup, LifeData, Priority, ProjectStatus};
+use smooth_core::life::{DueState, HabitDef, HabitGroup, LifeData, Priority, ProjectPatch, ProjectStatus};
 use smooth_core::store;
 use smooth_platform::util;
 use std::path::{Path, PathBuf};
@@ -26,8 +26,8 @@ Usage:
   smooth-life task rm <id>
   smooth-life task clear-done
   smooth-life project list [--all] [--json]
-  smooth-life project add <name> [--next <step>] [--thread <t3-thread-id>]
-  smooth-life project update <id> [--name <name>] [--next <step>] [--thread <t3-thread-id|none>] [--status <active|waiting|done>]
+  smooth-life project add <name> [--next <step>] [--link <url|uri|path>] [--thread <t3-thread-id>]
+  smooth-life project update <id> [--name <name>] [--next <step>] [--link <url|uri|path|none>] [--thread <t3-thread-id|none>] [--status <active|waiting|done>]
   smooth-life project close <id>
   smooth-life project reopen <id>
   smooth-life project status <id> <active|waiting|done>
@@ -396,18 +396,20 @@ fn run_project(path: &Path, args: &[String], now: i64) -> Result<(), String> {
         "add" => {
             let next = flag_val(rest, "--next").unwrap_or_default();
             let thread = flag_val(rest, "--thread");
-            let name = positionals(rest, &["--next", "--thread"], &[]).join(" ");
-            let id = data.add_project(&name, &next, thread, now).ok_or("project name cannot be empty")?;
+            let link = flag_val(rest, "--link");
+            let name = positionals(rest, &["--next", "--thread", "--link"], &[]).join(" ");
+            let id = data.add_project(&name, &next, thread, link, now).ok_or("project name cannot be empty")?;
             save_life(path, &data)?;
             println!("{id}");
             Ok(())
         }
         "update" => {
-            let id = rest.first().ok_or("usage: smooth-life project update <id> [--name N] [--next S] [--thread ID|none] [--status active|waiting|done]")?;
+            let id = rest.first().ok_or("usage: smooth-life project update <id> [--name N] [--next S] [--link U|none] [--thread ID|none] [--status active|waiting|done]")?;
             let flags = &rest[1..];
             let name = flag_val(flags, "--name");
             let next = flag_val(flags, "--next");
             let thread = flag_val(flags, "--thread");
+            let link = flag_val(flags, "--link");
             let status = match flag_val(flags, "--status").as_deref().map(str::to_ascii_lowercase).as_deref() {
                 None => None,
                 Some("active") => Some(ProjectStatus::Active),
@@ -416,7 +418,15 @@ fn run_project(path: &Path, args: &[String], now: i64) -> Result<(), String> {
                 Some(other) => return Err(format!("unknown status '{other}'")),
             };
             let thread_opt = thread.as_deref().map(|s| (!s.eq_ignore_ascii_case("none")).then_some(s));
-            if !data.update_project(id, name.as_deref(), next.as_deref(), thread_opt, status, now) {
+            let link_opt = link.as_deref().map(|s| (!s.eq_ignore_ascii_case("none")).then_some(s));
+            let patch = ProjectPatch {
+                name: name.as_deref(),
+                next_step: next.as_deref(),
+                t3_thread_id: thread_opt,
+                link: link_opt,
+                status,
+            };
+            if !data.update_project(id, patch, now) {
                 return Err(format!("project '{id}' not found"));
             }
             save_life(path, &data)?;

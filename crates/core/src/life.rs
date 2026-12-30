@@ -90,6 +90,63 @@ pub enum ProjectStatus {
     Done,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    Web,
+    Editor,
+    Folder,
+    App,
+}
+
+/// Validates a launchable URL, custom app URI (`vscode://`, `cursor://`, `obsidian://`, `t3code://`, `mailto:`, etc.),
+/// or absolute local Windows path (`C:\...`, `T:/...`, `\\server\...`).
+pub fn classify_link(raw: &str) -> Option<(&str, LinkKind)> {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().any(char::is_control) {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/') {
+        return Some((s, LinkKind::Folder));
+    }
+    if s.starts_with(r"\\") && s.len() > 2 {
+        return Some((s, LinkKind::Folder));
+    }
+    let (scheme, rest) = s.split_once(':')?;
+    if scheme.len() < 2
+        || !scheme.as_bytes()[0].is_ascii_alphabetic()
+        || !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
+    let low = scheme.to_ascii_lowercase();
+    if let Some(after) = rest.strip_prefix("//") {
+        if after.trim().is_empty() {
+            return None;
+        }
+        let kind = match low.as_str() {
+            "http" | "https" => LinkKind::Web,
+            "vscode" | "vscode-insiders" | "cursor" | "windsurf" | "antigravity" | "zed" => LinkKind::Editor,
+            "file" => LinkKind::Folder,
+            _ => LinkKind::App,
+        };
+        return Some((s, kind));
+    }
+    if (low == "mailto" && !rest.trim().is_empty()) || low == "ms-settings" {
+        return Some((s, LinkKind::App));
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProjectPatch<'a> {
+    pub name: Option<&'a str>,
+    pub next_step: Option<&'a str>,
+    pub t3_thread_id: Option<Option<&'a str>>,
+    pub link: Option<Option<&'a str>>,
+    pub status: Option<ProjectStatus>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Project {
@@ -101,7 +158,16 @@ pub struct Project {
     /// Optional T3 Code thread id so clicking opens that thread directly.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub t3_thread_id: Option<String>,
+    /// Optional generic URL, app URI (`vscode://`, `cursor://`, `obsidian://`, `https://`), or local path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     pub updated_at: i64,
+}
+
+impl Project {
+    pub fn link_target(&self) -> Option<(&str, LinkKind)> {
+        self.link.as_deref().and_then(classify_link)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -177,15 +243,14 @@ impl FollowUp {
         }
     }
 
-    /// Launchable URI for 1-click follow-up: URL as-is, or `mailto:` for a bare email address.
+    /// Launchable URI for 1-click follow-up: any valid URL/app URI as-is, or `mailto:` for a bare email address.
     pub fn contact_uri(&self) -> Option<String> {
         let c = self.contact.trim();
         if c.is_empty() {
             return None;
         }
-        let low = c.to_ascii_lowercase();
-        if low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:") || low.starts_with("t3://") || low.starts_with("t3code://") {
-            return Some(c.to_string());
+        if let Some((uri, _)) = classify_link(c) {
+            return Some(uri.to_string());
         }
         if c.contains('@') && !c.chars().any(char::is_whitespace) {
             let subj = if self.subject.trim().is_empty() { String::new() } else { format!("?subject={}", percent_encode(&format!("Re: {}", self.subject.trim()))) };
@@ -373,7 +438,7 @@ impl LifeData {
 
     // Projects, tasks, and follow-ups.
 
-    pub fn add_project(&mut self, name: &str, next_step: &str, t3_thread_id: Option<String>, now: i64) -> Option<String> {
+    pub fn add_project(&mut self, name: &str, next_step: &str, t3_thread_id: Option<String>, link: Option<String>, now: i64) -> Option<String> {
         let name = name.trim();
         if name.is_empty() {
             return None;
@@ -385,6 +450,7 @@ impl LifeData {
             status: ProjectStatus::Active,
             next_step: next_step.trim().into(),
             t3_thread_id: t3_thread_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            link: link.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             updated_at: now,
         });
         Some(id)
@@ -409,28 +475,23 @@ impl LifeData {
         true
     }
 
-    pub fn update_project(
-        &mut self,
-        id: &str,
-        name: Option<&str>,
-        next_step: Option<&str>,
-        t3_thread_id: Option<Option<&str>>,
-        status: Option<ProjectStatus>,
-        now: i64,
-    ) -> bool {
+    pub fn update_project(&mut self, id: &str, patch: ProjectPatch<'_>, now: i64) -> bool {
         let Some(p) = self.projects.iter_mut().find(|p| p.id.eq_ignore_ascii_case(id)) else {
             return false;
         };
-        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(n) = patch.name.map(str::trim).filter(|s| !s.is_empty()) {
             p.name = n.into();
         }
-        if let Some(next) = next_step {
+        if let Some(next) = patch.next_step {
             p.next_step = next.trim().into();
         }
-        if let Some(thread) = t3_thread_id {
+        if let Some(thread) = patch.t3_thread_id {
             p.t3_thread_id = thread.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
         }
-        if let Some(st) = status {
+        if let Some(url) = patch.link {
+            p.link = url.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        }
+        if let Some(st) = patch.status {
             p.status = st;
         }
         p.updated_at = now;
@@ -465,8 +526,9 @@ impl LifeData {
             return None;
         }
         if let Some(rest) = trimmed.strip_prefix("p:").or_else(|| trimmed.strip_prefix("P:")) {
-            let (name, next) = rest.split_once(" - ").unwrap_or((rest, ""));
-            return self.add_project(name, next, None, now).map(Added::Project);
+            let (clean, link) = extract_project_link(rest);
+            let (name, next) = clean.split_once(" - ").unwrap_or((clean.as_str(), ""));
+            return self.add_project(name, next, None, link, now).map(Added::Project);
         }
         if let Some(rest) = trimmed.strip_prefix("f:").or_else(|| trimmed.strip_prefix("F:")) {
             return self.add_followup(rest, today, now, source).map(Added::FollowUp);
@@ -884,6 +946,33 @@ fn parse_followup(raw: &str, today: Date) -> (String, String, String, Option<Str
     (who, subject, contact, due)
 }
 
+/// Extracts an optional `(uri)` or bare `scheme://...` link from `p:` quick-add text.
+fn extract_project_link(raw: &str) -> (String, Option<String>) {
+    let mut s = raw.trim().to_string();
+    if let (Some(a), Some(b)) = (s.rfind('('), s.rfind(')')) {
+        if b > a {
+            let inside = s[a + 1..b].trim();
+            if classify_link(inside).is_some() {
+                let link = inside.to_string();
+                let clean = format!("{} {}", s[..a].trim(), s[b + 1..].trim()).trim().to_string();
+                return (clean, Some(link));
+            }
+        }
+    }
+    let mut link = None;
+    let mut kept = vec![];
+    for tok in s.split_whitespace() {
+        let stripped = tok.trim_matches(&[',', ';', '<', '>'][..]);
+        if link.is_none() && stripped.contains("://") && classify_link(stripped).is_some() {
+            link = Some(stripped.to_string());
+            continue;
+        }
+        kept.push(tok);
+    }
+    s = kept.join(" ");
+    (s, link)
+}
+
 fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -1031,12 +1120,33 @@ mod tests {
         let mut life = LifeData::default();
         let today = Date::new(2026, 12, 29);
         let now = today.at(12 * 60);
-        let pid = life.add_project("Atlas", "Initial", None, now).unwrap();
-        assert!(life.update_project(&pid, Some("Atlas Video Studio"), Some("Ship PR #46"), Some(Some("thr-1")), Some(ProjectStatus::Waiting), now + 60));
+        let pid = life.add_project("Atlas", "Initial", None, None, now).unwrap();
+        assert!(life.update_project(
+            &pid,
+            ProjectPatch {
+                name: Some("Atlas Video Studio"),
+                next_step: Some("Ship PR #46"),
+                t3_thread_id: Some(Some("thr-1")),
+                link: Some(Some("vscode://file/T:/Projects/git/atlas")),
+                status: Some(ProjectStatus::Waiting),
+            },
+            now + 60,
+        ));
         assert_eq!(life.projects[0].name, "Atlas Video Studio");
         assert_eq!(life.projects[0].next_step, "Ship PR #46");
         assert_eq!(life.projects[0].t3_thread_id.as_deref(), Some("thr-1"));
+        assert_eq!(life.projects[0].link_target(), Some(("vscode://file/T:/Projects/git/atlas", LinkKind::Editor)));
         assert_eq!(life.projects[0].status, ProjectStatus::Waiting);
+
+        let p_quick = life.quick_add("p: FirstMile - Test checkout (https://github.com/org/firstmile/pull/12)", today, now, "user");
+        assert_eq!(p_quick, Some(Added::Project("p2".into())));
+        assert_eq!(life.projects[1].name, "FirstMile");
+        assert_eq!(life.projects[1].next_step, "Test checkout");
+        assert_eq!(life.projects[1].link_target(), Some(("https://github.com/org/firstmile/pull/12", LinkKind::Web)));
+
+        assert_eq!(classify_link(r"T:\Projects\git\Atlas Video Studio"), Some((r"T:\Projects\git\Atlas Video Studio", LinkKind::Folder)));
+        assert_eq!(classify_link("obsidian://open?vault=Notes"), Some(("obsidian://open?vault=Notes", LinkKind::App)));
+        assert_eq!(classify_link("not a link: just text"), None);
 
         let tid = life.add_task_parts("Check build", Some(pid.clone()), Some("today".into()), Priority::Normal, now, "t3").unwrap();
         assert!(life.update_task(&tid, Some("Review export modal"), Some(Some(&pid)), Some(Some("tomorrow")), Some(Priority::High), today));

@@ -6,7 +6,7 @@ use smooth_core::config::{Count, Island, Showing, Units};
 use smooth_core::date::{Date, DAY};
 use smooth_core::feeds::air_level;
 use smooth_core::i18n::{capital, pair, plural, span, tr, weekday, weekday_short};
-use smooth_core::life::{DueState, FollowUp, HabitDef, LifeTask, Priority, Project, ProjectStatus};
+use smooth_core::life::{DueState, FollowUp, HabitDef, LifeTask, LinkKind, Priority, Project, ProjectStatus};
 use smooth_core::sessions::{by_need, summary as agent_summary, visible_for, Agent, Phase, Source};
 use smooth_core::steam::{bar_summary as steam_summary, sorted_chats, Friend, MyStatus, Persona};
 use smooth_core::usage::{seats, Plan, Window};
@@ -1604,6 +1604,17 @@ fn life_tasks_body(ui: &mut Ui, a: &mut Rect) {
             let done = p.status == ProjectStatus::Done;
             let del = row.cut_right(28.0).center(24.0, 24.0);
             ui.icon_button(del, g::CLOSE, tr("Delete"), Act::LifeDeleteProject(p.id.clone()));
+            if let Some((uri, kind)) = p.link_target() {
+                let open = row.cut_right(28.0).center(24.0, 24.0);
+                let (glyph, label) = match kind {
+                    LinkKind::Web => (g::GLOBE, tr("Open link")),
+                    LinkKind::Editor => (g::CODE, tr("Open link")),
+                    LinkKind::Folder => (g::FOLDER, tr("Open folder")),
+                    LinkKind::App => (g::LINK, tr("Open link")),
+                };
+                let s = ui.icon_button(open, glyph, label, Act::Url(uri.to_string()));
+                s.tip = Some(uri.to_string());
+            }
             if let Some(tid) = &p.t3_thread_id {
                 let open = row.cut_right(28.0).center(24.0, 24.0);
                 ui.icon_button(open, g::WINDOW, tr("Open T3 thread"), Act::Agent(tid.clone()));
@@ -2207,7 +2218,7 @@ mod tests {
         st.life.set_habit(today, "water", 5, now);
         st.life.set_habit(today, "meals", 2, now);
         st.life.toggle_habit(today, "meds", now);
-        st.life.add_project("Smooth Life", "Ship personal dashboard", None, now);
+        st.life.add_project("Smooth Life", "Ship personal dashboard", None, Some("vscode://file/T:/Projects/git/smooth".into()), now);
         st.life.add_task("!Finish CLI wrapper #p1", today, now, "agent");
         st.life.add_followup("Alex - invoice check (alex@example.com)", today, now, "");
         let ctx = Ctx { w: 1920.0, h: 1080.0, monitor: 1, apps: 6 };
@@ -2222,6 +2233,9 @@ mod tests {
             assert!((total - life_body_height(&st)).abs() < 0.5);
             let body_out = easel.draw(&st, ctx, (body_r.w, total.max(body_r.h)), |ui| body(ui, &what));
             assert!(!body_out.spots.is_empty(), "{tab:?} has interactive spots");
+            if tab == LifeTab::Tasks {
+                assert!(body_out.spots.iter().any(|s| matches!(&s.act, Act::Url(u) if u == "vscode://file/T:/Projects/git/smooth")));
+            }
         }
     }
 
